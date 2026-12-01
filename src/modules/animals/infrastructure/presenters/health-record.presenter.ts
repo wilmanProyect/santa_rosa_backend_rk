@@ -7,6 +7,7 @@ export class HealthRecordPresenter {
     return {
       id: record.getId(),
       animalId: record.getAnimalId(),
+      eventId: record.getEventId(),
       category: record.getCategory(),
       type: record.getType(),
       appliedAt: record.getAppliedAt(),

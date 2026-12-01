@@ -26,6 +26,8 @@ const settings: StoredSettings = {
   weaningTrackingFrom: '2026-05-24',
   upcomingDays: 7,
   runHour: 6,
+  generalVaccinationDate: null,
+  generalVaccinationIntervalMonths: 12,
   lastRunOn: null,
   vapidPublicKey: null,
   vapidPrivateKey: null,
@@ -87,6 +89,7 @@ class FakeControls implements Partial<IControlsRepository> {
   byType: Partial<Record<ControlType, ControlCounts>> = {};
   upcomingBirths = () => Promise.resolve(this.births);
   counts = (type: ControlType) => Promise.resolve(this.byType[type] ?? zero);
+  countHerd = () => Promise.resolve(217);
 }
 
 const user = (id: string, perms: string[]) => ({
@@ -298,5 +301,41 @@ describe('Programador', () => {
     // Al día siguiente, aunque sea tarde (servidor apagado a las 06:00).
     expect(await scheduler.tick(new Date('2026-11-25T23:00:00Z'))).toBe(true);
     expect(repo.settings.lastRunOn).toBe('2026-11-25');
+  });
+
+  it('avisa de la vacunación general a quien tiene health:write, en cada etapa', async () => {
+    const { repo, daily } = setup();
+    repo.settings.generalVaccinationDate = '2025-12-07';
+    const vaccination = () =>
+      repo.rows.filter((r) => r.type === NotificationType.GENERAL_VACCINATION);
+
+    // La fecha de 2025 ya pasó: la próxima es 2026-12-07, a 7 días.
+    const result = await daily.run('2026-11-30', 1);
+    expect(result.generalVaccination).toEqual({
+      date: '2026-12-07',
+      daysLeft: 7,
+      notified: true,
+    });
+    expect(vaccination().map((r) => [r.userId, r.title])).toEqual([
+      ['admin', 'Vacunación general en 7 días'],
+      ['vet', 'Vacunación general en 7 días'],
+    ]);
+    expect(vaccination()[0].body).toContain('07/12/2026');
+    expect(vaccination()[0].body).toContain('Animales en la cabaña: 217');
+
+    // Otro día de la misma etapa no repite; el día anterior avisa de nuevo.
+    await daily.run('2026-12-02', 3);
+    expect(vaccination()).toHaveLength(2);
+    await daily.run('2026-12-06', 0);
+    expect(vaccination()).toHaveLength(4);
+  });
+
+  it('sin fecha programada no avisa de la vacunación general', async () => {
+    const { repo, daily } = setup();
+    const result = await daily.run('2026-11-30', 1);
+    expect(result.generalVaccination).toBeNull();
+    expect(
+      repo.rows.filter((r) => r.type === NotificationType.GENERAL_VACCINATION),
+    ).toHaveLength(0);
   });
 });

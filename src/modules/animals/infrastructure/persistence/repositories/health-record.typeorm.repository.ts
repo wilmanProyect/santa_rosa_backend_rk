@@ -44,6 +44,9 @@ export class HealthRecordTypeormRepository implements IHealthRecordRepository {
         productId: filters.productId,
       });
     }
+    if (filters.eventId) {
+      query.andWhere('record.eventId = :eventId', { eventId: filters.eventId });
+    }
     if (filters.targetCondition?.trim()) {
       query.andWhere('record.targetCondition ILIKE :condition', {
         condition: `%${escapeLike(filters.targetCondition.trim())}%`,

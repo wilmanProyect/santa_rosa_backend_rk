@@ -9,6 +9,8 @@ import {
   HealthCategory,
   HealthEventType,
   HealthRecord,
+  SELECTABLE_HEALTH_TYPES,
+  typesOfCategory,
 } from './health-record.model';
 import { Sex, Species } from '../enums/animal.enums';
 
@@ -141,5 +143,18 @@ describe('VeterinaryProduct', () => {
         createdBy: null,
       }),
     ).toThrow('retiro de carne');
+  });
+});
+
+describe('Tipos de evento', () => {
+  it('"Vitaminas y minerales" es solo de los registros antiguos: no se ofrece', () => {
+    expect(SELECTABLE_HEALTH_TYPES).toContain(HealthEventType.VITAMINS);
+    expect(SELECTABLE_HEALTH_TYPES).toContain(HealthEventType.MINERALS);
+    expect(SELECTABLE_HEALTH_TYPES).not.toContain(
+      HealthEventType.VITAMINS_MINERALS,
+    );
+    expect(typesOfCategory(HealthCategory.SANITARY)).toContain(
+      HealthEventType.VITAMINS_MINERALS,
+    );
   });
 });

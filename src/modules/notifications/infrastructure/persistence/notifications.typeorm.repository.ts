@@ -23,6 +23,8 @@ interface SettingsDbRow {
   weaning_tracking_from: string;
   upcoming_days: number;
   run_hour: number;
+  general_vaccination_date: string | null;
+  general_vaccination_interval_months: number;
   last_run_on: string | null;
   vapid_public_key: string | null;
   vapid_private_key: string | null;
@@ -69,7 +71,10 @@ export class NotificationsTypeormRepository implements INotificationsRepository 
     const [r] = await this.db.query<SettingsDbRow[]>(
       `SELECT weighing_interval_months, health_interval_months, weaning_age_months,
               to_char(weaning_tracking_from, 'YYYY-MM-DD') AS weaning_tracking_from,
-              upcoming_days, run_hour, to_char(last_run_on, 'YYYY-MM-DD') AS last_run_on,
+              upcoming_days, run_hour,
+              to_char(general_vaccination_date, 'YYYY-MM-DD') AS general_vaccination_date,
+              general_vaccination_interval_months,
+              to_char(last_run_on, 'YYYY-MM-DD') AS last_run_on,
               vapid_public_key, vapid_private_key, updated_at, updated_by
          FROM notification_settings WHERE id = 1`,
     );
@@ -81,6 +86,8 @@ export class NotificationsTypeormRepository implements INotificationsRepository 
       weaningTrackingFrom: r.weaning_tracking_from,
       upcomingDays: r.upcoming_days,
       runHour: r.run_hour,
+      generalVaccinationDate: r.general_vaccination_date,
+      generalVaccinationIntervalMonths: r.general_vaccination_interval_months,
       lastRunOn: r.last_run_on,
       vapidPublicKey: r.vapid_public_key,
       vapidPrivateKey: r.vapid_private_key,
@@ -95,7 +102,9 @@ export class NotificationsTypeormRepository implements INotificationsRepository 
           SET weighing_interval_months = $1, health_interval_months = $2,
               weaning_age_months = $3, weaning_tracking_from = $4,
               upcoming_days = $5, run_hour = $6,
-              updated_at = now(), updated_by = $7
+              general_vaccination_date = $7,
+              general_vaccination_interval_months = $8,
+              updated_at = now(), updated_by = $9
         WHERE id = 1`,
       [
         s.weighingIntervalMonths,
@@ -104,6 +113,8 @@ export class NotificationsTypeormRepository implements INotificationsRepository 
         s.weaningTrackingFrom,
         s.upcomingDays,
         s.runHour,
+        s.generalVaccinationDate,
+        s.generalVaccinationIntervalMonths,
         actorId,
       ],
     );

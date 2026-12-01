@@ -85,6 +85,8 @@ export const HEALTH_TYPE_LABEL: Record<HealthEventType, string> = {
   [HealthEventType.VACCINATION]: 'Vacunación',
   [HealthEventType.INTERNAL_DEWORMING]: 'Desparasitación interna',
   [HealthEventType.EXTERNAL_DEWORMING]: 'Desparasitación externa',
+  [HealthEventType.VITAMINS]: 'Vitaminas',
+  [HealthEventType.MINERALS]: 'Minerales',
   [HealthEventType.VITAMINS_MINERALS]: 'Vitaminas y minerales',
   [HealthEventType.TREATMENT]: 'Tratamiento',
   [HealthEventType.DIAGNOSIS]: 'Diagnóstico',

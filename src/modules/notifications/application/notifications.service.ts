@@ -7,6 +7,7 @@ import {
 import { Paginated } from '@shared/domain/paginated';
 import {
   assertSettings,
+  nextGeneralVaccination,
   NotificationSettings,
 } from '../domain/notification-rules';
 import {
@@ -55,6 +56,15 @@ export function assertPushEndpoint(endpoint: string): void {
     );
   }
 }
+
+/** Configuración que devuelve la API (sin las claves VAPID). */
+export type PublicSettings = Omit<
+  StoredSettings,
+  'vapidPrivateKey' | 'vapidPublicKey'
+> & {
+  /** Próxima vacunación general (null si no está programada). */
+  nextGeneralVaccinationDate: string | null;
+};
 
 @Injectable()
 export class NotificationsService {
@@ -142,9 +152,7 @@ export class NotificationsService {
 
   // ---------- Configuración ----------
 
-  async settings(): Promise<
-    Omit<StoredSettings, 'vapidPrivateKey' | 'vapidPublicKey'>
-  > {
+  async settings(): Promise<PublicSettings> {
     // Las claves VAPID no salen de la API (la pública tiene su endpoint).
     const s = await this.repository.getSettings();
     return {
@@ -154,6 +162,13 @@ export class NotificationsService {
       weaningTrackingFrom: s.weaningTrackingFrom,
       upcomingDays: s.upcomingDays,
       runHour: s.runHour,
+      generalVaccinationDate: s.generalVaccinationDate,
+      generalVaccinationIntervalMonths: s.generalVaccinationIntervalMonths,
+      nextGeneralVaccinationDate: nextGeneralVaccination(
+        s.generalVaccinationDate,
+        s.generalVaccinationIntervalMonths,
+        farmNow(this.timeZone).date,
+      ),
       lastRunOn: s.lastRunOn,
       updatedAt: s.updatedAt,
       updatedBy: s.updatedBy,
@@ -163,7 +178,7 @@ export class NotificationsService {
   async updateSettings(
     actorId: string,
     dto: UpdateNotificationSettingsDto,
-  ): Promise<Omit<StoredSettings, 'vapidPrivateKey' | 'vapidPublicKey'>> {
+  ): Promise<PublicSettings> {
     const current = await this.repository.getSettings();
     const next: NotificationSettings = {
       weighingIntervalMonths:
@@ -175,6 +190,13 @@ export class NotificationsService {
         dto.weaningTrackingFrom ?? current.weaningTrackingFrom,
       upcomingDays: dto.upcomingDays ?? current.upcomingDays,
       runHour: dto.runHour ?? current.runHour,
+      generalVaccinationDate:
+        dto.generalVaccinationDate !== undefined
+          ? dto.generalVaccinationDate
+          : current.generalVaccinationDate,
+      generalVaccinationIntervalMonths:
+        dto.generalVaccinationIntervalMonths ??
+        current.generalVaccinationIntervalMonths,
     };
     assertSettings(next, farmNow(this.timeZone).date);
     await this.repository.saveSettings(next, actorId);

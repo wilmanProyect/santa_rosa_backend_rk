@@ -6,6 +6,9 @@ import {
   birthAlertStage,
   birthAlertTitle,
   controlState,
+  generalVaccinationStage,
+  generalVaccinationTitle,
+  nextGeneralVaccination,
 } from './notification-rules';
 import { farmNow } from '../application/farm-clock';
 import { assertPushEndpoint } from '../application/notifications.service';
@@ -110,6 +113,8 @@ describe('Configuración', () => {
     weaningTrackingFrom: '2026-05-24',
     upcomingDays: 7,
     runHour: 6,
+    generalVaccinationDate: '2027-03-15',
+    generalVaccinationIntervalMonths: 12,
   };
   it('acepta valores válidos y rechaza los fuera de rango', () => {
     expect(() => assertSettings(ok, '2026-11-24')).not.toThrow();
@@ -125,6 +130,12 @@ describe('Configuración', () => {
         '2026-11-24',
       ),
     ).toThrow(/futura/);
+    expect(() =>
+      assertSettings(
+        { ...ok, generalVaccinationIntervalMonths: 37 },
+        '2026-11-24',
+      ),
+    ).toThrow(/vacunaciones generales debe ser un entero entre 1 y 36/);
   });
 });
 
@@ -160,5 +171,52 @@ describe('Suscripciones push', () => {
     ]) {
       expect(() => assertPushEndpoint(bad)).toThrow();
     }
+  });
+});
+
+describe('Vacunación general', () => {
+  it('sin fecha programada no hay próxima', () => {
+    expect(nextGeneralVaccination(null, 12, '2026-11-30')).toBeNull();
+  });
+
+  it('antes de la fecha (o el mismo día) es esa fecha', () => {
+    expect(nextGeneralVaccination('2027-03-15', 12, '2026-11-30')).toBe(
+      '2027-03-15',
+    );
+    expect(nextGeneralVaccination('2026-11-30', 12, '2026-11-30')).toBe(
+      '2026-11-30',
+    );
+  });
+
+  it('cuando pasa, se repite sola cada N meses', () => {
+    expect(nextGeneralVaccination('2025-03-15', 12, '2026-11-30')).toBe(
+      '2027-03-15',
+    );
+    expect(nextGeneralVaccination('2026-03-15', 6, '2026-11-30')).toBe(
+      '2027-03-15',
+    );
+  });
+
+  it('un día que no existe en el mes pasa al último día', () => {
+    expect(nextGeneralVaccination('2024-02-29', 12, '2025-01-01')).toBe(
+      '2025-02-28',
+    );
+    expect(nextGeneralVaccination('2026-08-31', 1, '2026-09-02')).toBe(
+      '2026-09-30',
+    );
+    // Siempre desde la fecha original: no arrastra el recorte.
+    expect(nextGeneralVaccination('2026-08-31', 1, '2026-10-02')).toBe(
+      '2026-10-31',
+    );
+  });
+
+  it('avisa a 30, 7, 1 y 0 días, y la etapa pendiente si un día no corrió', () => {
+    expect([30, 7, 1, 0].map(generalVaccinationStage)).toEqual([30, 7, 1, 0]);
+    expect(generalVaccinationStage(29)).toBe(30);
+    expect(generalVaccinationStage(31)).toBeNull();
+    expect(generalVaccinationStage(-1)).toBeNull();
+    expect(generalVaccinationTitle(0)).toBe('Vacunación general hoy');
+    expect(generalVaccinationTitle(1)).toBe('Vacunación general mañana');
+    expect(generalVaccinationTitle(7)).toBe('Vacunación general en 7 días');
   });
 });

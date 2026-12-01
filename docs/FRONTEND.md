@@ -648,7 +648,8 @@ export interface Weighing extends Audit {
 // ---------- Sanidad ----------
 export type HealthCategory = 'SANITARY' | 'MANAGEMENT' | 'FACILITY';
 export type HealthEventType =
-  | 'VACCINATION' | 'INTERNAL_DEWORMING' | 'EXTERNAL_DEWORMING' | 'VITAMINS_MINERALS'
+  | 'VACCINATION' | 'INTERNAL_DEWORMING' | 'EXTERNAL_DEWORMING' | 'VITAMINS' | 'MINERALS'
+  | 'VITAMINS_MINERALS' // solo registros antiguos: no ofrecer en los formularios
   | 'TREATMENT' | 'DIAGNOSIS' | 'SHEARING' | 'HOOF_TRIMMING' | 'OTHER_PROCEDURE'
   | 'CORRAL_CLEANING';
 export type DoseUnit = 'ML' | 'G' | 'MG' | 'TABLET' | 'DOSE';
@@ -682,6 +683,7 @@ export interface VeterinaryProduct extends Audit {
 export interface HealthRecord extends Audit {
   id: Uuid;
   animalId: Uuid | null; // null en eventos generales
+  eventId: Uuid | null;  // aplicaciones registradas juntas (POST /health-records/events)
   category: HealthCategory;
   type: HealthEventType;
   appliedAt: DateOnly;
@@ -917,7 +919,9 @@ export const HEALTH_TYPE_LABEL: Record<HealthEventType, string> = {
   VACCINATION: 'Vacunación',
   INTERNAL_DEWORMING: 'Desparasitación interna',
   EXTERNAL_DEWORMING: 'Baño / desparasitación externa',
-  VITAMINS_MINERALS: 'Vitaminas y minerales',
+  VITAMINS: 'Vitaminas',
+  MINERALS: 'Minerales',
+  VITAMINS_MINERALS: 'Vitaminas y minerales', // registros antiguos
   TREATMENT: 'Tratamiento',
   DIAGNOSIS: 'Diagnóstico / examen',
   SHEARING: 'Esquila',
@@ -1799,6 +1803,20 @@ Además:
 - "La fecha no es exacta" es la casilla `isDateEstimated`.
 - Si el producto tiene retiro, avise antes de guardar: "Este animal no podrá faenarse hasta el …" (`appliedAt` + `meatWithdrawalDays`).
 
+#### Evento con varias aplicaciones
+
+Para registrar varias cosas a la vez (por ejemplo, desparasitación + vitaminas + minerales), use `POST /health-records/events`. Recomendado como formulario principal:
+
+1. **Fecha**, responsable, lugar y observación del evento.
+2. **Animales:** uno (desde la ficha) o varios (selector con búsqueda, hasta 500).
+3. **Tipos:** casillas con los tipos individuales; se pueden marcar varios. Vitaminas y minerales son dos tipos. **No ofrezca `VITAMINS_MINERALS`**: existe solo en los registros antiguos, que se muestran tal cual en el historial. Al editar uno de ellos, muestre su tipo pero no lo ofrezca para otros registros.
+4. **Aplicaciones:** por cada tipo marcado, una o más filas con producto, dosis + unidad, vía, lote, enfermedad y próxima dosis. Botón "+ Agregar producto" en cada tipo. No repita el mismo tipo con el mismo producto (`400`).
+5. **Guardar:** envíe `applications` con una fila por producto (o una sin producto, si el tipo no lleva). La respuesta trae `eventId` y los registros creados.
+
+- Limpieza de corral: va sola y sin animales.
+- Si responde `400` con `errors`, marque los animales que fallaron; no se guardó nada.
+- En el historial, agrupe las filas con el mismo `eventId` y muéstrelas como un solo evento ("Desparasitación + Vitaminas + Minerales"). `GET /health-records?eventId=...` trae el evento completo.
+
 ### 15.4 Aplicación masiva
 
 `POST /health-records/batch`: el mismo evento (vacuna, desparasitación, baño) para un grupo, con dosis opcional por animal. Hasta 500 animales; todo o nada, igual que la jornada de pesaje (`errors` por animal).
@@ -2063,7 +2081,7 @@ Avisos en una **campana** y como **notificaciones push** del navegador, una pant
 ### 20.1 Tipos
 
 ```ts
-export type NotificationType = 'BIRTH_UPCOMING' | 'WEANING_DUE' | 'WEIGHING_DUE' | 'HEALTH_DUE';
+export type NotificationType = 'BIRTH_UPCOMING' | 'WEANING_DUE' | 'WEIGHING_DUE' | 'HEALTH_DUE' | 'GENERAL_VACCINATION';
 export type ControlType = 'WEANING' | 'WEIGHING' | 'HEALTH';
 export type ControlState = 'OVERDUE' | 'TODAY' | 'UPCOMING' | 'LATER';
 
@@ -2135,6 +2153,9 @@ export interface NotificationSettings {
   weaningTrackingFrom: DateOnly;
   upcomingDays: number;             // 1–30
   runHour: number;                  // 0–23
+  generalVaccinationDate: DateOnly | null;      // vacunación general programada
+  generalVaccinationIntervalMonths: number;     // 1–36
+  nextGeneralVaccinationDate: DateOnly | null;  // solo lectura: la próxima de la serie
   lastRunOn: DateOnly | null;
   updatedAt: DateTime;
   updatedBy: Uuid | null;
@@ -2302,7 +2323,7 @@ export async function disablePush(): Promise<void> {
 
 **Selección múltiple:** casillas por fila y "Seleccionar todos (de esta página)". Con selección aparece **"Justificar seleccionados (N)"**, que manda todos en un solo `POST` (hasta 500).
 
-**En el inicio:** muestre tarjetas con `GET /controls/summary` (atrasados y para hoy de cada control), que llevan a esta pantalla. Pueden convivir con las de la [sección 16](#16-recordatorios-en-el-inicio).
+**En el inicio:** muestre tarjetas con `GET /controls/summary` (atrasados y para hoy de cada control), que llevan a esta pantalla. Si viene `generalVaccination`, agregue una tarjeta **"Vacunación general: dd/mm/aaaa (en N días)"**; "hoy" si `daysLeft` es 0. Pueden convivir con las de la [sección 16](#16-recordatorios-en-el-inicio).
 
 ### 20.5 Diálogo "Justificar"
 
@@ -2336,10 +2357,13 @@ En `/configuracion`, una sección **"Controles y avisos"**, visible con `notific
 | Seguir el destete de los nacidos desde | fecha (no futura) | "Los nacidos antes no aparecen en Destete" |
 | Avisar con anticipación | número (1–30) + "días" | "Cuándo un control pasa a Próximo" |
 | Hora de la revisión diaria | hora (0–23) | "Hora de Bolivia" |
+| Vacunación general | fecha (con opción "Sin programar" = `null`) | "Fecha aproximada para vacunar a todos los animales. Se avisa a 30, 7 y 1 días, y el mismo día" |
+| Repetir la vacunación general cada | número (1–36) + "meses" | "12 = una vez al año. Cuando pasa la fecha, la próxima se calcula sola" |
 
 - **Guardar:** envía solo lo modificado y muestra "Guardado".
 - **Debajo:** "Última revisión: dd/mm/aaaa" (`lastRunOn`) y el botón **"Revisar ahora"** (`POST /notification-settings/run`). Muestra cuántos avisos se crearon (`created`).
 - **Aviso de los avisos de parto:** a 10, 5, 2 y 1 días, y el día del parto probable. Son fijos.
+- **Próxima vacunación general:** muestre `nextGeneralVaccinationDate` junto al campo ("Próxima: 15/03/2027"). Si la fecha guardada ya pasó, esa es la siguiente de la serie.
 
 ---
 

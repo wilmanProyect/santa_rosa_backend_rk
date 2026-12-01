@@ -1,6 +1,10 @@
 import { DomainError } from '@shared/domain/errors/domain.error';
 import { addDays } from '@modules/animals/domain/models/animal-event-date';
-import { BIRTH_ALERT_DAYS, ControlType } from './notification.enums';
+import {
+  BIRTH_ALERT_DAYS,
+  ControlType,
+  GENERAL_VACCINATION_ALERT_DAYS,
+} from './notification.enums';
 
 /** Configuración de los controles y de la tarea diaria de avisos. */
 export interface NotificationSettings {
@@ -19,6 +23,14 @@ export interface NotificationSettings {
   upcomingDays: number;
   /** Hora (0 a 23, hora de la cabaña) de la revisión diaria. */
   runHour: number;
+  /**
+   * Fecha aproximada de la vacunación general de todos los animales (null:
+   * sin programar). Se repite cada generalVaccinationIntervalMonths: cuando
+   * pasa, la próxima se calcula sola (ver nextGeneralVaccination).
+   */
+  generalVaccinationDate: string | null;
+  /** Meses entre vacunaciones generales (12: una vez al año). */
+  generalVaccinationIntervalMonths: number;
 }
 
 export const SETTINGS_LIMITS = {
@@ -26,6 +38,7 @@ export const SETTINGS_LIMITS = {
   weaningAgeMonths: { min: 1, max: 12 },
   upcomingDays: { min: 1, max: 30 },
   runHour: { min: 0, max: 23 },
+  generalVaccinationIntervalMonths: { min: 1, max: 36 },
 };
 
 export function assertSettings(s: NotificationSettings, today: string): void {
@@ -54,6 +67,11 @@ export function assertSettings(s: NotificationSettings, today: string): void {
   inRange(s.weaningAgeMonths, L.weaningAgeMonths, 'La edad de destete (meses)');
   inRange(s.upcomingDays, L.upcomingDays, 'Los días de anticipación');
   inRange(s.runHour, L.runHour, 'La hora de la revisión diaria');
+  inRange(
+    s.generalVaccinationIntervalMonths,
+    L.generalVaccinationIntervalMonths,
+    'Los meses entre vacunaciones generales',
+  );
   if (s.weaningTrackingFrom > today) {
     throw new DomainError(
       'La fecha desde la que se sigue el destete no puede ser futura',
@@ -68,9 +86,55 @@ export function assertSettings(s: NotificationSettings, today: string): void {
  * Devuelve null si faltan más de 10 días o el parto ya pasó.
  */
 export function birthAlertStage(daysLeft: number): number | null {
+  return alertStage(daysLeft, BIRTH_ALERT_DAYS);
+}
+
+/** Igual que birthAlertStage, para la vacunación general (30, 7, 1 y 0 días). */
+export function generalVaccinationStage(daysLeft: number): number | null {
+  return alertStage(daysLeft, GENERAL_VACCINATION_ALERT_DAYS);
+}
+
+function alertStage(
+  daysLeft: number,
+  alertDays: readonly number[],
+): number | null {
   if (daysLeft < 0) return null;
-  const stages = [...BIRTH_ALERT_DAYS].sort((a, b) => a - b);
+  const stages = [...alertDays].sort((a, b) => a - b);
   return stages.find((s) => s >= daysLeft) ?? null;
+}
+
+export function generalVaccinationTitle(daysLeft: number): string {
+  if (daysLeft === 0) return 'Vacunación general hoy';
+  if (daysLeft === 1) return 'Vacunación general mañana';
+  return `Vacunación general en ${daysLeft} días`;
+}
+
+/**
+ * Próxima vacunación general: la fecha programada o, si ya pasó, la siguiente
+ * de la serie (fecha + N meses, + 2N...). Hoy cuenta como próxima. Si el día
+ * no existe en el mes (31 en un mes de 30), se usa el último día del mes.
+ */
+export function nextGeneralVaccination(
+  scheduled: string | null,
+  intervalMonths: number,
+  today: string,
+): string | null {
+  if (!scheduled) return null;
+  let next = scheduled;
+  for (let k = 1; next < today; k++) {
+    next = addMonthsClamped(scheduled, k * intervalMonths);
+  }
+  return next;
+}
+
+function addMonthsClamped(date: string, months: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  const total = y * 12 + (m - 1) + months;
+  const year = Math.floor(total / 12);
+  const month = (total % 12) + 1;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${year}-${pad(month)}-${pad(Math.min(d, lastDay))}`;
 }
 
 export function birthAlertTitle(daysLeft: number): string {

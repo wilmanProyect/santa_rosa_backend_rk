@@ -11,7 +11,13 @@ import {
   NotificationTarget,
   NotificationType,
 } from '../domain/notification.enums';
-import { birthAlertStage, birthAlertTitle } from '../domain/notification-rules';
+import {
+  birthAlertStage,
+  birthAlertTitle,
+  generalVaccinationStage,
+  generalVaccinationTitle,
+  nextGeneralVaccination,
+} from '../domain/notification-rules';
 import {
   CONTROLS_REPOSITORY,
   ControlCounts,
@@ -34,6 +40,12 @@ const WEEKLY_DIGEST_WEEKDAY = 1;
 export interface DailyRunResult {
   date: string;
   births: number;
+  /** Próxima vacunación general y si hoy se avisó (null: sin programar). */
+  generalVaccination: {
+    date: string;
+    daysLeft: number;
+    notified: boolean;
+  } | null;
   controls: Record<ControlType, ControlCounts & { notified: boolean }>;
   created: number;
   purged: number;
@@ -87,7 +99,40 @@ export class DailyAlertsService {
       await this.dispatcher.publish(NotificationType.BIRTH_UPCOMING, birthItems)
     ).length;
 
-    // 2. Controles: un resumen por tipo cuando hay novedades ese día (algo
+    // 2. Vacunación general: un aviso en cada etapa (30, 7, 1 y 0 días).
+    let generalVaccination: DailyRunResult['generalVaccination'] = null;
+    const vaccinationDate = nextGeneralVaccination(
+      settings.generalVaccinationDate,
+      settings.generalVaccinationIntervalMonths,
+      today,
+    );
+    if (vaccinationDate) {
+      const daysLeft = daysBetween(today, vaccinationDate);
+      const stage = generalVaccinationStage(daysLeft);
+      let notified = false;
+      if (stage !== null) {
+        const herd = await this.controls.countHerd();
+        const inserted = await this.dispatcher.publish(
+          NotificationType.GENERAL_VACCINATION,
+          [
+            {
+              title: generalVaccinationTitle(daysLeft),
+              body: `Fecha programada: ${formatDate(vaccinationDate)} · Animales en la cabaña: ${herd} · Registre cada vacuna en el registro sanitario (tipo Vacunación).`,
+              targetType: null,
+              targetId: null,
+              targetFilter: null,
+              // Incluye la fecha: si se reprograma, se vuelve a avisar.
+              dedupKey: `general-vaccination:${vaccinationDate}:${stage}`,
+            },
+          ],
+        );
+        created += inserted.length;
+        notified = inserted.length > 0;
+      }
+      generalVaccination = { date: vaccinationDate, daysLeft, notified };
+    }
+
+    // 3. Controles: un resumen por tipo cuando hay novedades ese día (algo
     //    entra en "próximos", vence hoy o se atrasó), y los lunes si hay
     //    atrasados aunque no haya novedades.
     const controls = {} as DailyRunResult['controls'];
@@ -126,6 +171,7 @@ export class DailyAlertsService {
     return {
       date: today,
       births: birthItems.length,
+      generalVaccination,
       controls,
       created,
       purged,

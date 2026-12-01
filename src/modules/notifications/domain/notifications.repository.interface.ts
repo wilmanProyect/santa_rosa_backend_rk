@@ -165,6 +165,8 @@ export interface IControlsRepository {
     type?: ControlType;
   }): Promise<JustificationRow[]>;
   upcomingBirths(from: string, to: string): Promise<UpcomingBirthRow[]>;
+  /** Animales vivos de la cabaña (los que entran en la vacunación general). */
+  countHerd(): Promise<number>;
 }
 
 export const CONTROLS_REPOSITORY = Symbol('IControlsRepository');

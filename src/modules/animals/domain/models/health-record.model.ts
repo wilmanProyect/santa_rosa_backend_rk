@@ -17,6 +17,13 @@ export enum HealthEventType {
   INTERNAL_DEWORMING = 'INTERNAL_DEWORMING',
   /** Baño o desparasitación externa */
   EXTERNAL_DEWORMING = 'EXTERNAL_DEWORMING',
+  VITAMINS = 'VITAMINS',
+  MINERALS = 'MINERALS',
+  /**
+   * Tipo antiguo, combinado: solo en los registros cargados antes de separar
+   * vitaminas y minerales. Se conserva y se muestra en el historial, pero los
+   * registros nuevos usan VITAMINS o MINERALS (ver SELECTABLE_HEALTH_TYPES).
+   */
   VITAMINS_MINERALS = 'VITAMINS_MINERALS',
   TREATMENT = 'TREATMENT',
   /** Diagnóstico o examen: ecografía, palpación, laboratorio */
@@ -41,6 +48,8 @@ export const HEALTH_EVENT_CATEGORY: Record<HealthEventType, HealthCategory> = {
   [HealthEventType.VACCINATION]: HealthCategory.SANITARY,
   [HealthEventType.INTERNAL_DEWORMING]: HealthCategory.SANITARY,
   [HealthEventType.EXTERNAL_DEWORMING]: HealthCategory.SANITARY,
+  [HealthEventType.VITAMINS]: HealthCategory.SANITARY,
+  [HealthEventType.MINERALS]: HealthCategory.SANITARY,
   [HealthEventType.VITAMINS_MINERALS]: HealthCategory.SANITARY,
   [HealthEventType.TREATMENT]: HealthCategory.SANITARY,
   [HealthEventType.DIAGNOSIS]: HealthCategory.SANITARY,
@@ -49,6 +58,16 @@ export const HEALTH_EVENT_CATEGORY: Record<HealthEventType, HealthCategory> = {
   [HealthEventType.OTHER_PROCEDURE]: HealthCategory.MANAGEMENT,
   [HealthEventType.CORRAL_CLEANING]: HealthCategory.FACILITY,
 };
+
+/** Tipos que ya no se usan en registros nuevos (solo en los antiguos). */
+export const LEGACY_HEALTH_TYPES: readonly HealthEventType[] = [
+  HealthEventType.VITAMINS_MINERALS,
+];
+
+/** Tipos que se pueden elegir al registrar o corregir un evento. */
+export const SELECTABLE_HEALTH_TYPES = Object.values(HealthEventType).filter(
+  (t) => !LEGACY_HEALTH_TYPES.includes(t),
+);
 
 export const typesOfCategory = (category: HealthCategory) =>
   (Object.keys(HEALTH_EVENT_CATEGORY) as HealthEventType[]).filter(
@@ -89,6 +108,12 @@ export interface HealthRecordProps extends HealthRecordData {
   id: string;
   /** Nulo en los eventos generales (instalaciones). */
   animalId: string | null;
+  /**
+   * Evento al que pertenece: las aplicaciones registradas juntas (varios
+   * tipos y productos, a uno o varios animales) comparten este id. Nulo en
+   * los registros sueltos.
+   */
+  eventId: string | null;
   product: AppliedProduct | null;
   audit: AuditInfo;
 }
@@ -103,10 +128,12 @@ export class HealthRecord {
       Partial<HealthRecordData>;
     createdBy: string | null;
     now: Date;
+    eventId?: string | null;
   }): HealthRecord {
     const record = new HealthRecord({
       id: new UUID().getValue(),
       animalId: params.animal?.getId() ?? null,
+      eventId: params.eventId ?? null,
       type: params.data.type,
       appliedAt: params.data.appliedAt,
       isDateEstimated: false,
@@ -136,6 +163,9 @@ export class HealthRecord {
   }
   public getAnimalId(): string | null {
     return this.props.animalId;
+  }
+  public getEventId(): string | null {
+    return this.props.eventId;
   }
   public getType(): HealthEventType {
     return this.props.type;

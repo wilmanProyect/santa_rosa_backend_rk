@@ -9,6 +9,7 @@ export class HealthRecordMapper {
     return new HealthRecord({
       id: e.id,
       animalId: e.animal?.id ?? null,
+      eventId: e.eventId,
       type: e.type,
       appliedAt: e.appliedAt,
       isDateEstimated: e.isDateEstimated,
@@ -47,6 +48,7 @@ export class HealthRecordMapper {
     e.animal = r.getAnimalId()
       ? ({ id: r.getAnimalId() } as AnimalOrmEntity)
       : null;
+    e.eventId = r.getEventId();
     e.type = r.getType();
     e.appliedAt = r.getAppliedAt();
     e.isDateEstimated = r.getIsDateEstimated();

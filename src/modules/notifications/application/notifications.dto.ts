@@ -15,6 +15,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { PaginationQueryDto } from '@shared/application/dtos/pagination-query.dto';
@@ -125,6 +126,29 @@ export class UpdateNotificationSettingsDto {
   @Max(L.runHour.max)
   @IsOptional()
   runHour?: number;
+
+  @ApiPropertyOptional({
+    example: '2027-03-15',
+    nullable: true,
+    description:
+      'Fecha aproximada de la vacunación general de todos los animales. null: sin programar. Cuando pasa, la próxima se calcula sola sumando generalVaccinationIntervalMonths.',
+  })
+  @ValidateIf((_: object, value: unknown) => value !== null)
+  @IsDateString({ strict: true })
+  @IsOptional()
+  generalVaccinationDate?: string | null;
+
+  @ApiPropertyOptional({
+    example: 12,
+    minimum: L.generalVaccinationIntervalMonths.min,
+    maximum: L.generalVaccinationIntervalMonths.max,
+    description: 'Meses entre vacunaciones generales (12: una vez al año)',
+  })
+  @IsInt()
+  @Min(L.generalVaccinationIntervalMonths.min)
+  @Max(L.generalVaccinationIntervalMonths.max)
+  @IsOptional()
+  generalVaccinationIntervalMonths?: number;
 }
 
 export enum ControlStateFilter {

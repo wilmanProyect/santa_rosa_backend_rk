@@ -20,6 +20,8 @@ export enum NotificationType {
   WEIGHING_DUE = 'WEIGHING_DUE',
   /** Resumen de controles sanitarios. */
   HEALTH_DUE = 'HEALTH_DUE',
+  /** Vacunación general programada a 30, 7, 1 o 0 días. */
+  GENERAL_VACCINATION = 'GENERAL_VACCINATION',
 }
 
 /** A qué pantalla lleva la notificación (el frontend arma la ruta). */
@@ -33,6 +35,12 @@ export enum NotificationTarget {
 /** Días antes del parto probable en que se avisa (0 = el día del parto). */
 export const BIRTH_ALERT_DAYS = [10, 5, 2, 1, 0] as const;
 
+/**
+ * Días antes de la vacunación general en que se avisa. El primero da tiempo
+ * para conseguir las vacunas.
+ */
+export const GENERAL_VACCINATION_ALERT_DAYS = [30, 7, 1, 0] as const;
+
 /** Quién recibe cada tipo de aviso: los usuarios activos con este permiso. */
 export const NOTIFICATION_PERMISSION: Record<NotificationType, PermissionCode> =
   {
@@ -40,6 +48,7 @@ export const NOTIFICATION_PERMISSION: Record<NotificationType, PermissionCode> =
     [NotificationType.WEANING_DUE]: PERMISSIONS.WEIGHINGS_WRITE,
     [NotificationType.WEIGHING_DUE]: PERMISSIONS.WEIGHINGS_WRITE,
     [NotificationType.HEALTH_DUE]: PERMISSIONS.HEALTH_WRITE,
+    [NotificationType.GENERAL_VACCINATION]: PERMISSIONS.HEALTH_WRITE,
   };
 
 /** Permiso para ver y justificar cada tipo de control. */

@@ -320,6 +320,14 @@ export class ControlsTypeormRepository implements IControlsRepository {
     }));
   }
 
+  async countHerd(): Promise<number> {
+    const [r] = await this.db.query<{ n: number }[]>(
+      `SELECT count(*)::int AS n FROM animals
+        WHERE deleted_at IS NULL AND NOT is_external AND status = 'ALIVE'`,
+    );
+    return r.n;
+  }
+
   async upcomingBirths(from: string, to: string): Promise<UpcomingBirthRow[]> {
     const rows = await this.db.query<
       {

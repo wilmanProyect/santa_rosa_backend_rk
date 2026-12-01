@@ -117,7 +117,7 @@ Algunos errores traen además un campo `code` para que el frontend los reconozca
 | `DUPLICATE_WEIGHING_TYPE` | `409` | El animal ya tiene un pesaje de nacimiento o de destete. |
 | `WITHDRAWAL_PERIOD` | `409` | Faena de un animal en [período de retiro](#período-de-retiro). Trae `withdrawal`. |
 
-En los lotes (`/weighings/batch`, `/health-records/batch`), el `400` trae `errors: [{ animalId, message }]` con cada animal que falló.
+En los lotes (`/weighings/batch`, `/health-records/batch`, `/health-records/events`), el `400` trae `errors: [{ animalId, message }]` con cada animal que falló.
 
 ---
 
@@ -249,6 +249,7 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `DELETE` | [`/veterinary-products/:id`](#productos-veterinarios) | `veterinary-products:manage` |
 | `POST` | [`/health-records`](#post-health-records) | `health:write` |
 | `POST` | [`/health-records/batch`](#post-health-recordsbatch) | `health:write` |
+| `POST` | [`/health-records/events`](#post-health-recordsevents) | `health:write` |
 | `GET` | [`/health-records`](#get-health-records) | `health:read` |
 | `GET` | [`/health-records/:id`](#get--patch--delete-health-recordsid) | `health:read` |
 | `PATCH` | [`/health-records/:id`](#get--patch--delete-health-recordsid) | `health:write` |
@@ -1276,13 +1277,17 @@ Eventos sanitarios y de manejo de cada animal, y eventos generales de instalacio
 | Sanitario (`SANITARY`) | `VACCINATION` | Vacunación |
 | | `INTERNAL_DEWORMING` | Desparasitación interna |
 | | `EXTERNAL_DEWORMING` | Baño / desparasitación externa |
-| | `VITAMINS_MINERALS` | Vitaminas y minerales |
+| | `VITAMINS` | Vitaminas |
+| | `MINERALS` | Minerales |
+| | `VITAMINS_MINERALS` | Vitaminas y minerales: **tipo antiguo**, solo en los registros cargados antes de separarlos. Se conserva y se devuelve en las consultas, pero las altas (`POST /health-records`, `/batch`, `/events`) no lo aceptan (`400`) y ningún registro se puede cambiar a este tipo. Los registros antiguos se pueden corregir sin perderlo. |
 | | `TREATMENT` | Tratamiento de una enfermedad |
 | | `DIAGNOSIS` | Diagnóstico o examen (ecografía, palpación, laboratorio) |
 | Manejo (`MANAGEMENT`) | `SHEARING` | Esquila |
 | | `HOOF_TRIMMING` | Recorte de pezuñas |
 | | `OTHER_PROCEDURE` | Otro procedimiento (castración, descorne, curación) |
 | Instalaciones (`FACILITY`) | `CORRAL_CLEANING` | Limpieza de corral: **evento general, sin animal** |
+
+Cada registro tiene **un solo tipo** y, como mucho, **un producto**. Para varias aplicaciones a la vez (por ejemplo, desparasitación + vitaminas), use [`POST /health-records/events`](#post-health-recordsevents): crea un registro por aplicación, todos con el mismo `eventId`.
 
 ### Período de retiro
 
@@ -1332,6 +1337,40 @@ Si el producto aplicado tiene días de retiro, el evento calcula `meatWithdrawal
 
 **Permiso:** `health:write`. Aplicación masiva (vacunación, desparasitación de un lote): los mismos campos que el alta, menos `animalId`, más `items: [{ animalId, doseQuantity?, notes? }]` (hasta 500; la dosis de cada animal reemplaza a la común). **Todo o nada**, como el pesaje por lote.
 
+### `POST /health-records/events`
+
+**Permiso:** `health:write`. Registra un **evento con varias aplicaciones** (tipos y productos) a uno o varios animales. Se guarda **un registro por aplicación y por animal**, todos con el mismo `eventId`, así cada producto conserva su dosis, su retiro y su próxima dosis. **Todo o nada.**
+
+| Campo | Tipo | Notas |
+| --- | --- | --- |
+| `appliedAt` **\*** | `YYYY-MM-DD` | Fecha de todo el evento. |
+| `isDateEstimated` | boolean | |
+| `animalIds` | uuid[] | 1 a 500, sin repetir. Vacío solo en la limpieza de corral. |
+| `applications` **\*** | array | 1 a 10. Cada una: `type` **\***, `productId`, `productBatch`, `doseQuantity`, `doseUnit`, `route`, `targetCondition`, `nextDoseAt`, `cost`, `notes`. Si no se indica, la unidad y la vía se toman del producto. |
+| `appliedBy`, `location`, `notes` | string | Comunes a todo el evento. Las `notes` de cada aplicación se suman a las del evento (`"Jornada sanitaria · Lote A"`). |
+
+```json
+{
+  "appliedAt": "2026-11-30",
+  "animalIds": ["<id 1>", "<id 2>"],
+  "appliedBy": "Dr. Orlando",
+  "applications": [
+    { "type": "INTERNAL_DEWORMING", "productId": "<Calbendazol>", "doseQuantity": 2 },
+    { "type": "VITAMINS", "productId": "<Olivitasan>", "doseQuantity": 3 },
+    { "type": "MINERALS", "productId": "<Selenio>", "doseQuantity": 1 }
+  ]
+}
+```
+
+**201 Created:** `{ "eventId": "...", "records": [Evento sanitario, ...] }` (en el ejemplo, 6 registros: 2 animales × 3 aplicaciones).
+
+| Código | Causa |
+| --- | --- |
+| `400` | Dos aplicaciones con el mismo tipo y producto; limpieza de corral mezclada con otras aplicaciones o con animales; ningún animal; o algún registro no cumple las reglas (fecha, especie del producto, dosis...). Trae `errors: [{ animalId, message }]`. |
+| `404` | Producto inexistente o inactivo. |
+
+Los registros se corrigen o eliminan uno por uno con `PATCH` / `DELETE /health-records/:id`. Para ver el evento completo: `GET /health-records?eventId=...`.
+
 ### `GET /health-records`
 
 **Permiso:** `health:read`. Paginado, del más reciente al más antiguo.
@@ -1342,6 +1381,7 @@ Si el producto aplicado tiene días de retiro, el evento calcula `meatWithdrawal
 | `general=true` | Solo eventos generales (sin animal). |
 | `type` / `category` | Por tipo o por categoría (`SANITARY`, `MANAGEMENT`, `FACILITY`). |
 | `productId` | Eventos con ese producto. |
+| `eventId` | Las aplicaciones de un mismo evento. |
 | `targetCondition` | Enfermedad / objetivo (búsqueda parcial). |
 | `from`, `to` | Rango de fechas (`YYYY-MM-DD`). |
 
@@ -1793,9 +1833,11 @@ El sistema avisa en la **campana** de la web y, si el usuario lo acepta, con **n
 | `WEANING_DUE` | Resumen de **destetes**: a los N meses de nacer (3 por defecto), si no tiene pesaje de destete. | `weighings:write` |
 | `WEIGHING_DUE` | Resumen de **controles de peso**: cada N meses desde el último pesaje (3 por defecto). | `weighings:write` |
 | `HEALTH_DUE` | Resumen de **controles sanitarios**: cada N meses desde el último registro sanitario (3 por defecto). | `health:write` |
+| `GENERAL_VACCINATION` | **Vacunación general** de todos los animales a **30, 7 y 1 días**, y el **día** programado. Solo si hay fecha programada (`generalVaccinationDate`). | `health:write` |
 
 - **Revisión diaria:** a la hora configurada (`runHour`, 06:00 por defecto, hora de la cabaña). Si el servidor estuvo apagado a esa hora, corre apenas vuelve. Un mismo aviso **nunca se repite** al mismo usuario.
 - **Partos:** si un día la revisión no corrió, al siguiente se envía la etapa pendiente (por ejemplo, con 4 días se envía la de 5). Si se corrige la fecha de la monta, se vuelve a avisar con la fecha nueva.
+- **Vacunación general:** una fecha aproximada para vacunar a todo el hato, que se repite cada `generalVaccinationIntervalMonths` (12 por defecto). Cuando la fecha pasa, la próxima se calcula sola (por ejemplo, 15/03/2026 → 15/03/2027); para correrla, se cambia la fecha. Si se reprograma, se vuelve a avisar con la fecha nueva. El aviso no lleva a ninguna pantalla (`targetType: null`). Es independiente del control sanitario de cada animal, que sigue igual.
 - **Resúmenes de controles:** uno por tipo, el día en que hay novedades: un control entra en "próximos" (faltan `upcomingDays` días), vence hoy o se atrasó (venció ayer). Además, **los lunes** se recuerda lo atrasado aunque no haya novedades.
 - Las notificaciones leídas se borran a los 90 días, y todas a los 180.
 
@@ -1896,7 +1938,9 @@ El mensaje push llega cifrado al navegador y el service worker lo recibe como JS
     "WEANING":  { "overdue": 26, "today": 2, "upcoming": 2, "enteringUpcoming": 2, "newlyOverdue": 0 },
     "HEALTH":   { "overdue": 21, "today": 2, "upcoming": 2, "enteringUpcoming": 2, "newlyOverdue": 0 },
     "WEIGHING": { "overdue": 0, "today": 0, "upcoming": 0, "enteringUpcoming": 0, "newlyOverdue": 0 }
-  }
+  },
+  // Solo con health:write. null si no hay fecha programada.
+  "generalVaccination": { "date": "2027-03-15", "daysLeft": 105, "intervalMonths": 12 }
 }
 ```
 
@@ -1941,8 +1985,10 @@ Responde `201` con `{ "justified": 3, "items": [...] }` (`items`: los controles 
 | `weaningTrackingFrom` | fecha, no futura | 6 meses antes de instalar el módulo | Se sigue el destete de los nacidos desde esta fecha |
 | `upcomingDays` | 1–30 | 7 | Días antes del vencimiento en que un control pasa a "próximo" |
 | `runHour` | 0–23 | 6 | Hora de la revisión diaria (hora de la cabaña) |
+| `generalVaccinationDate` | fecha o `null` | `null` | Fecha aproximada de la **vacunación general** de todos los animales. `null`: sin programar. Puede ser pasada: se toma la siguiente de la serie. |
+| `generalVaccinationIntervalMonths` | 1–36 | 12 | Meses entre vacunaciones generales (12 = una vez al año) |
 
-La respuesta incluye además `lastRunOn` (última revisión), `updatedAt` y `updatedBy`. Los cambios se aplican de inmediato en `GET /controls` y en la próxima revisión.
+La respuesta incluye además `nextGeneralVaccinationDate` (la próxima vacunación general: la programada o, si ya pasó, la siguiente de la serie; `null` si no hay fecha), `lastRunOn` (última revisión), `updatedAt` y `updatedBy`. Los cambios se aplican de inmediato en `GET /controls` y en la próxima revisión.
 
 ### `POST /notification-settings/run`
 
@@ -1951,6 +1997,7 @@ La respuesta incluye además `lastRunOn` (última revisión), `updatedAt` y `upd
 ```jsonc
 {
   "date": "2026-11-24", "births": 1, "created": 4, "purged": 0,
+  "generalVaccination": { "date": "2026-12-01", "daysLeft": 7, "notified": true },  // null sin fecha programada
   "controls": {
     "WEANING": { "overdue": 26, "today": 2, "upcoming": 2, "enteringUpcoming": 2, "newlyOverdue": 0, "notified": true },
     "WEIGHING": { "...": 0, "notified": false },
@@ -2637,7 +2684,9 @@ AnimalResumen más estos campos:
 | `VACCINATION` | `type` (evento sanitario) | Vacunación |
 | `INTERNAL_DEWORMING` | `type` (evento sanitario) | Desparasitación interna |
 | `EXTERNAL_DEWORMING` | `type` (evento sanitario) | Baño / desparasitación externa |
-| `VITAMINS_MINERALS` | `type` (evento sanitario) | Vitaminas y minerales |
+| `VITAMINS` | `type` (evento sanitario) | Vitaminas |
+| `MINERALS` | `type` (evento sanitario) | Minerales |
+| `VITAMINS_MINERALS` | `type` (evento sanitario, solo registros antiguos) | Vitaminas y minerales |
 | `TREATMENT` | `type` (evento sanitario) | Tratamiento |
 | `DIAGNOSIS` | `type` (evento sanitario) | Diagnóstico o examen |
 | `SHEARING` | `type` (evento sanitario) | Esquila |

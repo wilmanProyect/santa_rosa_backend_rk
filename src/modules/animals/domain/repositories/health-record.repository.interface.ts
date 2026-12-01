@@ -7,6 +7,8 @@ export interface HealthRecordFilters {
   generalOnly?: boolean;
   types?: HealthEventType[];
   productId?: string;
+  /** Las aplicaciones de un mismo evento. */
+  eventId?: string;
   targetCondition?: string;
   from?: string;
   to?: string;

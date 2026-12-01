@@ -24,6 +24,9 @@ const ACTIVE = '"deleted_at" IS NULL';
 @Index('IDX_health_records_animal_date', ['animal', 'appliedAt'])
 @Index('IDX_health_records_applied_at', ['appliedAt'])
 @Index('IDX_health_records_product', ['product'])
+@Index('IDX_health_records_event', ['eventId'], {
+  where: `"event_id" IS NOT NULL`,
+})
 @Index('IDX_health_records_next_dose', ['nextDoseAt'], {
   where: `"next_dose_at" IS NOT NULL AND ${ACTIVE}`,
 })
@@ -55,6 +58,10 @@ export class HealthRecordOrmEntity extends AuditableOrmEntity {
   @ManyToOne(() => AnimalOrmEntity, { nullable: true, onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'animal_id' })
   animal: AnimalOrmEntity | null;
+
+  /** Aplicaciones registradas juntas (varios tipos y productos). */
+  @Column({ name: 'event_id', type: 'uuid', nullable: true })
+  eventId: string | null;
 
   @Column({ type: 'varchar', length: 30 })
   type: HealthEventType;

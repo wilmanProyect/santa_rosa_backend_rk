@@ -16,15 +16,20 @@ import type {
   IHealthRecordRepository,
   PendingDose,
 } from '../../../domain/repositories/health-record.repository.interface';
+import { randomUUID } from 'crypto';
 import {
+  HEALTH_EVENT_CATEGORY,
+  HealthCategory,
   HealthRecord,
   HealthRecordData,
+  LEGACY_HEALTH_TYPES,
 } from '../../../domain/models/health-record.model';
 import { Animal } from '../../../domain/models/animal.model';
 import { addDays } from '../../../domain/models/animal-event-date';
 import { GetAnimalUseCase } from '../animals/get-animal.use-case';
 import {
   BatchHealthRecordDto,
+  CreateHealthEventDto,
   CreateHealthRecordDto,
   UpdateHealthRecordDto,
 } from '../../dtos/health-record.dto';
@@ -90,6 +95,16 @@ export class HealthRecordService {
       ? await this.getAnimal.execute(record.getAnimalId()!)
       : null;
     const { productId, ...fields } = dto;
+    // Los registros antiguos conservan su tipo, pero nadie puede pasar otro a él.
+    if (
+      fields.type !== undefined &&
+      fields.type !== record.getType() &&
+      LEGACY_HEALTH_TYPES.includes(fields.type)
+    ) {
+      throw new BadRequestException(
+        '"Vitaminas y minerales" ya no se usa: elija VITAMINS o MINERALS',
+      );
+    }
 
     let product: VeterinaryProduct | null | undefined;
     if (productId === null) product = null;
@@ -167,6 +182,106 @@ export class HealthRecordService {
     }
     await this.repository.saveMany(records);
     return records;
+  }
+
+  /**
+   * Evento con varias aplicaciones (tipos y productos) a uno o varios animales:
+   * un registro por aplicación y animal, con el mismo eventId. Si algo no
+   * cumple las reglas, no se guarda nada.
+   */
+  async createEvent(
+    actorId: string,
+    dto: CreateHealthEventDto,
+  ): Promise<{ eventId: string; records: HealthRecord[] }> {
+    const animalIds = dto.animalIds ?? [];
+    const apps = dto.applications;
+
+    const keys = apps.map((a) => `${a.type}:${a.productId ?? ''}`);
+    if (new Set(keys).size !== keys.length) {
+      throw new BadRequestException(
+        'Hay aplicaciones repetidas (mismo tipo y producto)',
+      );
+    }
+    const facility = apps.filter(
+      (a) => HEALTH_EVENT_CATEGORY[a.type] === HealthCategory.FACILITY,
+    ).length;
+    if (facility > 0 && facility < apps.length) {
+      throw new BadRequestException(
+        'La limpieza de corral se registra aparte: no se mezcla con aplicaciones a animales',
+      );
+    }
+    if (facility > 0 && animalIds.length > 0) {
+      throw new BadRequestException(
+        'La limpieza de corral es un evento general: no lleva animales',
+      );
+    }
+    if (facility === 0 && animalIds.length === 0) {
+      throw new BadRequestException('Indique al menos un animal');
+    }
+
+    const products = new Map<string, VeterinaryProduct>();
+    for (const id of new Set(apps.flatMap((a) => a.productId ?? []))) {
+      products.set(id, await this.getProduct.executeActive(id));
+    }
+
+    const errors: { animalId: string | null; message: string }[] = [];
+    const animals: (Animal | null)[] = animalIds.length ? [] : [null];
+    for (const id of animalIds) {
+      try {
+        animals.push(await this.getAnimal.execute(id));
+      } catch (error) {
+        if (!(error instanceof NotFoundException)) throw error;
+        errors.push({ animalId: id, message: error.message });
+      }
+    }
+
+    const eventId = randomUUID();
+    const now = new Date();
+    const records: HealthRecord[] = [];
+    for (const animal of animals) {
+      for (const { productId, notes, ...fields } of apps) {
+        const product = productId ? products.get(productId)! : null;
+        try {
+          records.push(
+            HealthRecord.create({
+              animal,
+              product,
+              eventId,
+              data: withProductDefaults(
+                {
+                  ...fields,
+                  appliedAt: dto.appliedAt,
+                  isDateEstimated: dto.isDateEstimated,
+                  appliedBy: dto.appliedBy,
+                  location: dto.location,
+                  notes:
+                    [dto.notes, notes].filter(Boolean).join(' · ') || undefined,
+                },
+                product,
+              ),
+              createdBy: actorId,
+              now,
+            }),
+          );
+        } catch (error) {
+          if (!(error instanceof DomainError)) throw error;
+          errors.push({
+            animalId: animal?.getId() ?? null,
+            message: error.message,
+          });
+        }
+      }
+    }
+    if (errors.length > 0) {
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: `No se guardó ningún registro: ${errors.length} error(es)`,
+        errors,
+      });
+    }
+    await this.repository.saveMany(records);
+    return { eventId, records };
   }
 
   /** Período de retiro vigente en esa fecha (por defecto hoy). */

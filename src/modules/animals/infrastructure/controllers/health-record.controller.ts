@@ -19,6 +19,7 @@ import type { AuthenticatedUser } from '@modules/auth/domain/authenticated-user'
 import { HealthRecordService } from '../../application/use-cases/health/health-record.service';
 import {
   BatchHealthRecordDto,
+  CreateHealthEventDto,
   CreateHealthRecordDto,
   ListHealthRecordsQueryDto,
   UpdateHealthRecordDto,
@@ -61,6 +62,23 @@ export class HealthRecordController {
     return records.map((r) => HealthRecordPresenter.toResponse(r));
   }
 
+  @Post('events')
+  @RequirePermissions(PERMISSIONS.HEALTH_WRITE)
+  @ApiOperation({
+    summary:
+      'Registrar un evento con varias aplicaciones (p. ej. desparasitación + vitaminas, cada una con su producto) a uno o varios animales, todo o nada',
+  })
+  async createEvent(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Body() dto: CreateHealthEventDto,
+  ) {
+    const { eventId, records } = await this.health.createEvent(actor.id, dto);
+    return {
+      eventId,
+      records: records.map((r) => HealthRecordPresenter.toResponse(r)),
+    };
+  }
+
   @Get()
   @RequirePermissions(PERMISSIONS.HEALTH_READ)
   @ApiOperation({
@@ -78,6 +96,7 @@ export class HealthRecordController {
         generalOnly: query.general,
         types,
         productId: query.productId,
+        eventId: query.eventId,
         targetCondition: query.targetCondition,
         from: query.from,
         to: query.to,

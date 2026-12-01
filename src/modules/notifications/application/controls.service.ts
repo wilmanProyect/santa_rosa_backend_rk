@@ -10,7 +10,11 @@ import {
   CONTROL_PERMISSION,
   ControlType,
 } from '../domain/notification.enums';
-import { assertJustification } from '../domain/notification-rules';
+import {
+  assertJustification,
+  nextGeneralVaccination,
+} from '../domain/notification-rules';
+import { daysBetween } from '@modules/animals/domain/models/animal-event-date';
 import {
   CONTROLS_REPOSITORY,
   ControlCounts,
@@ -68,6 +72,12 @@ export class ControlsService {
   async summary(actor: Actor): Promise<{
     today: string;
     controls: Partial<Record<ControlType, ControlCounts>>;
+    /** Solo con el permiso del control sanitario; null si no está programada. */
+    generalVaccination?: {
+      date: string;
+      daysLeft: number;
+      intervalMonths: number;
+    } | null;
   }> {
     const today = farmNow(this.timeZone).date;
     const settings = await this.repository.getSettings();
@@ -76,7 +86,25 @@ export class ControlsService {
       if (!actor.permissions.includes(CONTROL_PERMISSION[type])) continue;
       controls[type] = await this.controls.counts(type, settings, today);
     }
-    return { today, controls };
+    if (!actor.permissions.includes(CONTROL_PERMISSION[ControlType.HEALTH])) {
+      return { today, controls };
+    }
+    const date = nextGeneralVaccination(
+      settings.generalVaccinationDate,
+      settings.generalVaccinationIntervalMonths,
+      today,
+    );
+    return {
+      today,
+      controls,
+      generalVaccination: date
+        ? {
+            date,
+            daysLeft: daysBetween(today, date),
+            intervalMonths: settings.generalVaccinationIntervalMonths,
+          }
+        : null,
+    };
   }
 
   /**

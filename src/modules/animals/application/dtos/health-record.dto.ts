@@ -3,10 +3,12 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDateString,
   IsEnum,
+  IsIn,
   IsNumber,
   IsOptional,
   IsString,
@@ -26,18 +28,24 @@ import {
 import {
   HealthCategory,
   HealthEventType,
+  SELECTABLE_HEALTH_TYPES,
 } from '../../domain/models/health-record.model';
 
 const notNull = (_: object, value: unknown) => value !== null;
 const DOSE = { maxDecimalPlaces: 2 };
 
 const TYPE_DESCRIPTION =
-  'Sanitario: VACCINATION, INTERNAL_DEWORMING, EXTERNAL_DEWORMING (baño), VITAMINS_MINERALS, TREATMENT, DIAGNOSIS. Manejo: SHEARING (esquila), HOOF_TRIMMING (pezuñas), OTHER_PROCEDURE. Instalaciones (sin animal): CORRAL_CLEANING.';
+  'Sanitario: VACCINATION, INTERNAL_DEWORMING, EXTERNAL_DEWORMING (baño), VITAMINS, MINERALS, TREATMENT, DIAGNOSIS. Manejo: SHEARING (esquila), HOOF_TRIMMING (pezuñas), OTHER_PROCEDURE. Instalaciones (sin animal): CORRAL_CLEANING. VITAMINS_MINERALS es un tipo antiguo: no se acepta en registros nuevos.';
+
+const SELECTABLE_TYPE = {
+  message:
+    'type no es válido. "Vitaminas y minerales" ya no se usa: registre VITAMINS y MINERALS por separado',
+};
 
 /** Campos comunes del evento (también para la aplicación masiva). */
 class HealthRecordFieldsDto {
-  @ApiProperty({ enum: HealthEventType, description: TYPE_DESCRIPTION })
-  @IsEnum(HealthEventType)
+  @ApiProperty({ enum: SELECTABLE_HEALTH_TYPES, description: TYPE_DESCRIPTION })
+  @IsIn(SELECTABLE_HEALTH_TYPES, SELECTABLE_TYPE)
   type: HealthEventType;
 
   @ApiProperty({ example: '2026-05-10' })
@@ -262,6 +270,134 @@ export class BatchHealthRecordDto extends HealthRecordFieldsDto {
   items: BatchHealthItemDto[];
 }
 
+/** Una aplicación del evento: un solo tipo y, opcionalmente, un producto. */
+export class HealthApplicationDto {
+  @ApiProperty({ enum: SELECTABLE_HEALTH_TYPES, description: TYPE_DESCRIPTION })
+  @IsIn(SELECTABLE_HEALTH_TYPES, SELECTABLE_TYPE)
+  type: HealthEventType;
+
+  @ApiPropertyOptional({ description: 'Producto del catálogo veterinario' })
+  @IsUUID()
+  @IsOptional()
+  productId?: string;
+
+  @ApiPropertyOptional({ example: 'L-2291' })
+  @IsString()
+  @MaxLength(50)
+  @IsOptional()
+  productBatch?: string;
+
+  @ApiPropertyOptional({ example: 6, description: 'Requiere doseUnit' })
+  @IsNumber(DOSE)
+  @Min(0.01)
+  @Max(999999)
+  @IsOptional()
+  doseQuantity?: number;
+
+  @ApiPropertyOptional({
+    enum: DoseUnit,
+    description: 'Si se omite, se usa la del producto',
+  })
+  @IsEnum(DoseUnit)
+  @IsOptional()
+  doseUnit?: DoseUnit;
+
+  @ApiPropertyOptional({
+    enum: AdministrationRoute,
+    description: 'Si se omite, se usa la habitual del producto',
+  })
+  @IsEnum(AdministrationRoute)
+  @IsOptional()
+  route?: AdministrationRoute;
+
+  @ApiPropertyOptional({ example: 'Clostridiosis' })
+  @IsString()
+  @MaxLength(150)
+  @IsOptional()
+  targetCondition?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-08-10',
+    description: 'Próxima dosis o refuerzo de esta aplicación',
+  })
+  @IsDateString({ strict: true })
+  @IsOptional()
+  nextDoseAt?: string;
+
+  @ApiPropertyOptional({
+    example: 12.5,
+    description: 'Costo por animal de esta aplicación',
+  })
+  @IsNumber(DOSE)
+  @Min(0)
+  @IsOptional()
+  cost?: number;
+
+  @ApiPropertyOptional({ description: 'Observación de esta aplicación' })
+  @IsString()
+  @MaxLength(1000)
+  @IsOptional()
+  notes?: string;
+}
+
+/**
+ * Evento con varias aplicaciones (p. ej. desparasitación + vitaminas) a uno o
+ * varios animales. Se guarda un registro por aplicación y por animal, todos con
+ * el mismo eventId. Todo o nada.
+ */
+export class CreateHealthEventDto {
+  @ApiProperty({ example: '2026-05-10' })
+  @IsDateString({ strict: true })
+  appliedAt: string;
+
+  @ApiPropertyOptional({ default: false })
+  @IsBoolean()
+  @IsOptional()
+  isDateEstimated?: boolean;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Animales (1 a 500). Vacío u omitido solo en eventos de instalaciones (CORRAL_CLEANING).',
+  })
+  @IsArray()
+  @ArrayMaxSize(500)
+  @ArrayUnique({ message: 'Hay animales repetidos en la lista' })
+  @IsUUID('all', { each: true })
+  @IsOptional()
+  animalIds?: string[];
+
+  @ApiProperty({
+    type: [HealthApplicationDto],
+    description:
+      'De 1 a 10 aplicaciones, cada una con un solo tipo. Un tipo se puede repetir con productos distintos.',
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => HealthApplicationDto)
+  applications: HealthApplicationDto[];
+
+  @ApiPropertyOptional({ example: 'Dr. Orlando' })
+  @IsString()
+  @MaxLength(150)
+  @IsOptional()
+  appliedBy?: string;
+
+  @ApiPropertyOptional({ example: 'Corral 2' })
+  @IsString()
+  @MaxLength(100)
+  @IsOptional()
+  location?: string;
+
+  @ApiPropertyOptional({ description: 'Observación de todo el evento' })
+  @IsString()
+  @MaxLength(1000)
+  @IsOptional()
+  notes?: string;
+}
+
 export class ListHealthRecordsQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional()
   @IsUUID()
@@ -290,6 +426,11 @@ export class ListHealthRecordsQueryDto extends PaginationQueryDto {
   @IsUUID()
   @IsOptional()
   productId?: string;
+
+  @ApiPropertyOptional({ description: 'Las aplicaciones de un mismo evento' })
+  @IsUUID()
+  @IsOptional()
+  eventId?: string;
 
   @ApiPropertyOptional({
     description: 'Enfermedad / objetivo (búsqueda parcial)',

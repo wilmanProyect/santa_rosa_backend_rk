@@ -223,6 +223,7 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `DELETE` | [`/animal-colors/:id`](#colores-animal-colors) | `animal-catalogs:manage` |
 | `POST` | [`/animals`](#post-animals) | `animals:create` |
 | `GET` | [`/animals`](#get-animals) | `animals:read` |
+| `GET` | [`/animals/name-check`](#get-animalsname-check) | `animals:read` |
 | `GET` | [`/animals/:id`](#get-animalsid) | `animals:read` |
 | `PATCH` | [`/animals/:id`](#patch-animalsid) | `animals:update` |
 | `PATCH` | [`/animals/:id/status`](#patch-animalsidstatus) | `animals:change-status` |
@@ -892,6 +893,26 @@ Valorización del animal en bolivianos (Bs). Es un dato **reservado**:
 | `page`, `limit` | int | Paginación (por defecto 1 y 20, máx. 100). |
 
 **200 OK:** `{ items: AnimalResumen[], total, page, limit }`. Ver [AnimalResumen](#animalresumen).
+
+### `GET /animals/name-check`
+
+**Permiso:** `animals:read`. **Aviso de nombre repetido**, para mostrarlo mientras se escribe. No impide registrar: un nombre repetido se guarda igual.
+
+| Query | Descripción |
+| --- | --- |
+| `name` **\*** | Nombre a revisar. Se compara sin distinguir mayúsculas, tildes ni espacios alrededor ("Sol", "SOL" y "sól" son el mismo). |
+| `species` **\*** | `SHEEP` \| `GOAT`. Solo se compara dentro de la especie. |
+| `excludeId` | Al editar: el propio animal. |
+
+```jsonc
+{
+  "duplicated": true,
+  "message": "Ya hay 3 animales llamados \"Sol\". Puede registrarlo igual.",   // null si no se repite
+  "animals": [ { "id": "...", "earTag": "161", "name": "SOL", "isExternal": false, "status": "ALIVE" } ]  // hasta 20
+}
+```
+
+Incluye animales externos y de cualquier estado (vendidos, muertos...), no los eliminados.
 
 ### `GET /animals/:id`
 
@@ -2450,6 +2471,9 @@ AnimalResumen más estos campos:
   "statusDate": null,                     // "YYYY-MM-DD" si no está ALIVE
   "statusReason": null,
   "notes": null,
+  // Aviso de nombre repetido (no impide guardar): otros animales de la especie con el
+  // mismo nombre, como en GET /animals/name-check. [] si no se repite o no tiene nombre.
+  "nameDuplicates": [ { "id": "...", "earTag": "161", "name": "SOL", "isExternal": false, "status": "ALIVE" } ],
   "createdAt": "...", "createdBy": "...",
   "updatedAt": "...", "updatedBy": "..."
 }

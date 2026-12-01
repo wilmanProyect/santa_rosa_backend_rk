@@ -59,6 +59,9 @@ import { AnimalPresenter } from '../presenters/animal.presenter';
 import { AnimalPhotoUrlService } from '../../application/services/animal-photo-url.service';
 import { HealthRecordService } from '../../application/use-cases/health/health-record.service';
 import { ANIMAL_WEIGHING_REPOSITORY } from '../../domain/repositories/animal-weighing.repository.interface';
+import { ANIMAL_REPOSITORY } from '../../domain/repositories/animal.repository.interface';
+import type { IAnimalRepository } from '../../domain/repositories/animal.repository.interface';
+import { NameCheckQueryDto } from '../../application/dtos/name-check-query.dto';
 import type { IAnimalWeighingRepository } from '../../domain/repositories/animal-weighing.repository.interface';
 import { Animal } from '../../domain/models/animal.model';
 import {
@@ -87,6 +90,8 @@ export class AnimalController {
     @Inject(ANIMAL_WEIGHING_REPOSITORY)
     private readonly weighingRepository: IAnimalWeighingRepository,
     @Inject(AUDIT_EVENTS) private readonly auditEvents: IAuditEvents,
+    @Inject(ANIMAL_REPOSITORY)
+    private readonly animalRepository: IAnimalRepository,
   ) {}
 
   @Post()
@@ -141,6 +146,21 @@ export class AnimalController {
           showPrice,
         ),
       ),
+    };
+  }
+
+  @Get('name-check')
+  @RequirePermissions(PERMISSIONS.ANIMALS_READ)
+  @ApiOperation({
+    summary:
+      'Animales de la especie con ese nombre (aviso de nombre repetido mientras se escribe; no impide registrar)',
+  })
+  async nameCheck(@Query() query: NameCheckQueryDto) {
+    const matches = await this.animalRepository.findNameMatches(query);
+    return {
+      duplicated: matches.length > 0,
+      message: nameDuplicateMessage(query.name, matches.length),
+      animals: matches,
     };
   }
 
@@ -303,18 +323,35 @@ export class AnimalController {
 
   /** Ficha completa, con la miniatura de su foto principal. */
   private async present(animal: Animal, actor: AuthenticatedUser) {
-    const [primaryPhotos, weights, withdrawal] = await Promise.all([
-      this.photoUrls.primaryPhotos([animal.getId()]),
-      this.weighingRepository.findSummary(animal.getId()),
-      this.health.withdrawal(animal),
-    ]);
+    const name = animal.getName();
+    const [primaryPhotos, weights, withdrawal, nameDuplicates] =
+      await Promise.all([
+        this.photoUrls.primaryPhotos([animal.getId()]),
+        this.weighingRepository.findSummary(animal.getId()),
+        this.health.withdrawal(animal),
+        name
+          ? this.animalRepository.findNameMatches({
+              species: animal.getSpecies(),
+              name,
+              excludeId: animal.getId(),
+            })
+          : Promise.resolve([]),
+      ]);
     return AnimalPresenter.toResponse(animal, {
       primaryPhoto: primaryPhotos.get(animal.getId()) ?? null,
       weights,
       withdrawal,
       showPrice: canSeePrice(actor),
+      nameDuplicates,
     });
   }
+}
+
+function nameDuplicateMessage(name: string, count: number): string | null {
+  if (count === 0) return null;
+  return count === 1
+    ? `Ya hay otro animal llamado "${name.trim()}". Puede registrarlo igual.`
+    : `Ya hay ${count} animales llamados "${name.trim()}". Puede registrarlo igual.`;
 }
 
 /** Quien carga el precio también lo ve, aunque no tenga animals:read-price. */

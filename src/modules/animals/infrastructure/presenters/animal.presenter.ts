@@ -5,6 +5,7 @@ import { AnimalColorPresenter } from './animal-color.presenter';
 import type { PrimaryPhotoSummary } from '../../application/services/animal-photo-url.service';
 import type { WeightSummary } from '../../domain/repositories/animal-weighing.repository.interface';
 import type { AnimalWithdrawal } from '../../application/use-cases/health/health-record.service';
+import type { NameMatch } from '../../domain/repositories/animal.repository.interface';
 
 export interface AnimalDetailExtras {
   primaryPhoto?: PrimaryPhotoSummary | null;
@@ -12,6 +13,8 @@ export interface AnimalDetailExtras {
   withdrawal?: AnimalWithdrawal;
   /** El usuario puede ver el precio (si no, el campo no se incluye). */
   showPrice?: boolean;
+  /** Otros animales de la misma especie con el mismo nombre. */
+  nameDuplicates?: NameMatch[];
 }
 
 export class AnimalPresenter {
@@ -78,6 +81,8 @@ export class AnimalPresenter {
       statusDate: animal.getStatusDate(),
       statusReason: animal.getStatusReason(),
       notes: animal.getNotes(),
+      // Aviso (no bloquea): otros animales de la especie con el mismo nombre.
+      nameDuplicates: extras.nameDuplicates ?? [],
       createdAt: audit.createdAt,
       createdBy: audit.createdBy,
       updatedAt: audit.updatedAt,

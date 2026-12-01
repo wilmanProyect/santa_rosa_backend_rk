@@ -35,6 +35,15 @@ export interface IdentifierMatch {
   identifierException: boolean;
 }
 
+/** Otro animal con el mismo nombre (aviso, no impide guardar). */
+export interface NameMatch {
+  id: string;
+  earTag: string | null;
+  name: string;
+  isExternal: boolean;
+  status: string;
+}
+
 export interface OffspringStats {
   count: number;
   /** Fecha de nacimiento de la cría más antigua (YYYY-MM-DD). */
@@ -105,6 +114,15 @@ export interface IAnimalRepository {
     absidRegistry: string | null;
     excludeId: string;
   }): Promise<IdentifierMatch[]>;
+  /**
+   * Animales de la misma especie con ese nombre, sin distinguir mayúsculas,
+   * tildes ni espacios alrededor. Excluye `excludeId` y los eliminados.
+   */
+  findNameMatches(params: {
+    species: Species;
+    name: string;
+    excludeId?: string;
+  }): Promise<NameMatch[]>;
   /** true si `candidateId` es cría, nieto, etc. de `ancestorId`. */
   isDescendant(ancestorId: string, candidateId: string): Promise<boolean>;
 }

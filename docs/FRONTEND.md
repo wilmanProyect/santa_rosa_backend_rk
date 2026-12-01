@@ -538,6 +538,8 @@ export interface AnimalDetail extends AnimalSummary, Audit {
   } | null;
   externalRegistry: string | null;
   identifierExceptionReason: string | null;
+  /** Aviso: otros animales de la especie con el mismo nombre ([] si no hay). */
+  nameDuplicates: { id: Uuid; earTag: string | null; name: string; isExternal: boolean; status: AnimalStatus }[];
   /** Tomados del historial de pesajes (solo lectura). */
   birthWeightKg: number | null;
   weaningDate: DateOnly | null;
@@ -1374,6 +1376,8 @@ Agrupe el formulario en secciones y muestre u oculte campos según el tipo y el 
 
 Un externo necesita **al menos uno** de: arete, nombre, registro ABSID o registro externo.
 
+**Nombre repetido (aviso, no bloquea):** mientras se escribe el nombre (con *debounce*), llame a `GET /animals/name-check?name=...&species=...` (al editar, con `excludeId`). Si `duplicated` es `true`, muestre el campo **en rojo** con `message` y la lista de `animals` ("161 — SOL"), pero deje guardar. Después de guardar, y al abrir la ficha, `nameDuplicates` trae lo mismo: muestre una etiqueta roja "Nombre repetido" junto al nombre.
+
 #### Registros
 
 | Campo | Notas |
@@ -1792,6 +1796,16 @@ Pestaña **"Sanidad"** en la ficha: `GET /health-records?animalId=<id>&page=&lim
 
 ### 15.3 Registrar un evento
 
+Hay tres formas de registrar, todas con `health:write`:
+
+| Endpoint | Animales | Aplicaciones | Úsela para |
+| --- | --- | --- | --- |
+| `POST /health-records` | 1 | 1 tipo, 1 producto | Un registro suelto (por ejemplo, desde la ficha) |
+| `POST /health-records/batch` | Hasta 500 | 1 tipo, 1 producto | Aplicación masiva con **dosis distinta por animal** ([15.4](#154-aplicación-masiva)) |
+| `POST /health-records/events` | 1 a 500 | Hasta 10 (varios tipos y productos) | **Formulario principal**: varias cosas a la vez, a uno o varios animales (ver "Evento con varias aplicaciones" más abajo) |
+
+En las tres, los tipos se ofrecen por separado (Vitaminas y Minerales son dos tipos). `VITAMINS_MINERALS` no se ofrece: si se envía, responde `400`.
+
 `POST /health-records` (`health:write`). El formulario cambia según la categoría del tipo elegido:
 
 - **Sanitario:** producto (select de activos; al elegirlo, precargue la unidad y la vía del producto), dosis + unidad, vía, enfermedad / objetivo, responsable, lote y próxima dosis.
@@ -1819,7 +1833,7 @@ Para registrar varias cosas a la vez (por ejemplo, desparasitación + vitaminas 
 
 ### 15.4 Aplicación masiva
 
-`POST /health-records/batch`: el mismo evento (vacuna, desparasitación, baño) para un grupo, con dosis opcional por animal. Hasta 500 animales; todo o nada, igual que la jornada de pesaje (`errors` por animal).
+`POST /health-records/batch`: el mismo evento (vacuna, desparasitación, baño) para un grupo, con dosis opcional por animal. Hasta 500 animales; todo o nada, igual que la jornada de pesaje (`errors` por animal). Es de **un solo tipo y un solo producto**; para varias aplicaciones a un grupo use `POST /health-records/events` (sin dosis por animal: la dosis es la de cada aplicación).
 
 ### 15.5 Eventos generales
 

@@ -10,6 +10,7 @@ import {
   IAnimalRepository,
   BirthLink,
   IdentifierMatch,
+  NameMatch,
   OffspringStats,
   SaveAnimalOptions,
 } from '../../../domain/repositories/animal.repository.interface';
@@ -227,6 +228,28 @@ export class AnimalTypeormRepository implements IAnimalRepository {
       [params.earTag, params.absidRegistry, params.excludeId, params.species],
     );
     return rows;
+  }
+
+  async findNameMatches(params: {
+    species: Species;
+    name: string;
+    excludeId?: string;
+  }): Promise<NameMatch[]> {
+    const name = params.name.trim();
+    if (!name) return [];
+    // Compara sin mayúsculas ni tildes ("Sol", "SOL" y "Sól" son el mismo nombre).
+    const norm = (expr: string) =>
+      `upper(translate(btrim(${expr}), 'ÁÉÍÓÚÜáéíóúü', 'AEIOUUaeiouu'))`;
+    return this.repository.query<NameMatch[]>(
+      `SELECT id, ear_tag AS "earTag", name, is_external AS "isExternal", status
+         FROM animals
+        WHERE deleted_at IS NULL AND species = $1
+          AND ($3::uuid IS NULL OR id <> $3)
+          AND name IS NOT NULL AND ${norm('name')} = ${norm('$2::text')}
+        ORDER BY is_external, ear_tag NULLS LAST
+        LIMIT 20`,
+      [params.species, name, params.excludeId ?? null],
+    );
   }
 
   async isDescendant(

@@ -36,6 +36,7 @@ Salvo los marcados como **Público**, todos los endpoints exigen un access token
 - [Copias de seguridad](#copias-de-seguridad)
 - [Registro de actividad](#registro-de-actividad)
 - [Exportación a Excel](#exportación-a-excel)
+- [Indicadores](#indicadores)
 - [Sistema](#sistema)
 - [Modelos de respuesta](#modelos-de-respuesta)
 - [Valores fijos](#valores-fijos)
@@ -170,6 +171,7 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `backups:create` | Sistema | Descargar una copia de seguridad completa (base de datos, fotos y archivos) |
 | `backups:restore` | Sistema | Restaurar una copia de seguridad (reemplaza todos los datos y archivos; antes se guarda un respaldo del estado actual) |
 | `exports:download` | Exportación | Exportar a Excel los animales, el registro sanitario, las montas y los partos (cada sección exige además su permiso de lectura) |
+| `indicators:read` | Indicadores | Ver el tablero de indicadores: rebaño, evolución del inventario, crecimiento y mortalidad (los costos sanitarios exigen además `health:read`) |
 | `notifications:settings` | Sistema | Configurar los controles (meses entre controles de peso y sanitarios, edad de destete) y la revisión diaria de avisos |
 
 **Permisos efectivos** = permisos de los roles activos del usuario + permisos otorgados individualmente − permisos denegados individualmente. Una denegación gana sobre lo que digan los roles. El frontend puede usar `effectivePermissions` (o `user.permissions` en el login) para mostrar u ocultar opciones.
@@ -190,6 +192,11 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `GET` | [`/audit/activity`](#get-auditactivity) | `audit:read` |
 | `GET` | [`/audit/entities`](#get-auditentities) | `audit:read` |
 | `GET` | [`/exports/excel`](#get-exportsexcel) | `exports:download` + lectura de cada sección |
+| `GET` | [`/indicators/herd`](#get-indicatorsherd) | `indicators:read` + `animals:read` |
+| `GET` | [`/indicators/inventory-flow`](#get-indicatorsinventory-flow) | `indicators:read` + `animals:read` |
+| `GET` | [`/indicators/growth`](#get-indicatorsgrowth) | `indicators:read` + `animals:read` |
+| `GET` | [`/indicators/mortality`](#get-indicatorsmortality) | `indicators:read` + `animals:read` |
+| `GET` | [`/indicators/health-costs`](#get-indicatorshealth-costs) | `indicators:read` + `health:read` |
 | `GET` | [`/animals/:animalId/activity`](#get-animalsanimalidactivity) | `audit:read` |
 | `POST` | [`/users`](#post-users) | `users:create` |
 | `GET` | [`/users`](#get-users) | `users:read` |
@@ -957,6 +964,7 @@ Incluye animales externos y de cualquier estado (vendidos, muertos...), no los e
 | `status` **\*** | enum | `ALIVE` \| `DEAD` \| `SOLD` \| `SLAUGHTERED` \| `GIFTED` \| `EXCHANGED` \| `LOST`. |
 | `date` | `YYYY-MM-DD` | **Obligatoria** si el estado no es `ALIVE`. No futura ni anterior al nacimiento o al ingreso. |
 | `reason` | string | Motivo o detalle (causa de muerte, comprador, etc.). Máx. 500. |
+| `deathCause` | enum | [Causa de muerte](#valores-fijos). **Solo con `DEAD`**: en otro estado responde `400`. Opcional para la API, pero el formulario debería pedirla: sin ella, la muerte cuenta como "sin causa" en los [indicadores de mortalidad](#get-indicatorsmortality). Se borra al pasar a otro estado. |
 | `overrideWithdrawal` | boolean | Faenar aunque el animal esté en [período de retiro](#período-de-retiro). Requiere el permiso `health:override-withdrawal`. |
 | `overrideReason` | string | Motivo de la autorización. **Obligatorio** si `overrideWithdrawal` es `true`. Máx. 300. |
 
@@ -970,6 +978,10 @@ Incluye animales externos y de cualquier estado (vendidos, muertos...), no los e
 | --- | --- |
 | `409` | `code: "WITHDRAWAL_PERIOD"`: faena de un animal en período de retiro. La respuesta trae `withdrawal` (`endsOn`, `productName`, `appliedAt`). |
 | `403` | `overrideWithdrawal` sin el permiso `health:override-withdrawal`. |
+
+```json
+{ "status": "DEAD", "date": "2026-10-20", "deathCause": "PREDATOR", "reason": "Ataque de perros en el potrero 2" }
+```
 
 > **Datos históricos.** Los animales importados de la planilla pueden tener una salida sin fecha (`statusDate: null`) o una compra sin fecha de ingreso. La API exige la fecha en cada salida nueva.
 
@@ -1561,7 +1573,7 @@ Responde `201` con `{ check, service }`. El estado de la monta sigue al diagnós
 
 **Permisos:** `reproduction:write` y `animals:change-status`.
 
-- `POST /breeding/services/:id/dam-death` con `{ "date": "YYYY-MM-DD", "cause": "..." }` (`cause` es opcional). **En la misma transacción**:
+- `POST /breeding/services/:id/dam-death` con `{ "date": "YYYY-MM-DD", "cause": "...", "deathCause": "DISEASE" }` (`cause` y `deathCause` son opcionales; `deathCause` es la [causa de muerte](#valores-fijos) que queda en el inventario). **En la misma transacción**:
   - la monta pasa a `DAM_DIED` y queda cerrada: no admite diagnósticos, aborto ni parto;
   - la hembra pasa a `DEAD` en el inventario, con esa fecha y la causa como motivo.
 - Solo en una monta abierta (`PENDING` o `PREGNANT`). Si la monta está vacía, parió o abortó, la muerte se registra en el inventario (`PATCH /animals/:id/status`) y la monta no cambia.
@@ -2274,7 +2286,7 @@ Descarga un archivo `.xlsx` (`santa-rosa-datos-AAAAMMDD-HHMM.xlsx`, con la hora 
 
 Contenido:
 
-- **Animales:** identificación, raza, sexo, color, categoría genética, registros ABSID, nacimiento, madre y padre (arete y nombre), ingreso, estado, peso al nacer, al destete y último pesaje, caso especial y observaciones. La columna **Precio (Bs)** solo aparece con `animals:read-price` o `animals:set-price`.
+- **Animales:** identificación, raza, sexo, color, categoría genética, registros ABSID, nacimiento, madre y padre (arete y nombre), ingreso, estado, causa de muerte, peso al nacer, al destete y último pesaje, caso especial y observaciones. La columna **Precio (Bs)** solo aparece con `animals:read-price` o `animals:set-price`.
 - **Registro sanitario:** fecha, tipo, animal, producto, lote, dosis, vía, enfermedad, quién lo aplicó, lugar, próxima dosis, retiro, costo y observaciones.
 - **Montas:** fechas, tipo, madre, padre, pajuela, parto esperado, estado, categoría esperada, consanguinidad, último diagnóstico, fecha del parto, aborto, muerte de la madre y observaciones. **Diagnósticos:** uno por fila.
 - **Partos:** fecha, madre, padre, monta, asistencia, histórico, crías y nacidas vivas. **Crías:** una por fila, con sexo, si nació viva, peso y el animal registrado.
@@ -2287,6 +2299,215 @@ Cada descarga queda en el [registro de actividad](#registro-de-actividad) como e
 | --- | --- |
 | `400` | `sections` con un valor desconocido, fecha mal escrita o `from` posterior a `to`. |
 | `403` | Sin `exports:download`, o se pidió una sección sin su permiso de lectura. |
+
+---
+
+## Indicadores
+
+Tablero calculado con los datos ya registrados: no guarda nada ni pide datos nuevos. Siempre sobre los animales de la cabaña (no externos) y sin registros borrados. "Hoy" es la fecha en la zona horaria de la cabaña (`FARM_TIME_ZONE`).
+
+### Clasificación por edad
+
+Según la tabla de la cabaña, con meses calendario cumplidos (nacido el 15/01 cumple 1 mes el 15/02). Destete a los **3 meses**.
+
+| Meses cumplidos | `stage` (etapa de campo) | `showCategory` (pista) | Subcategorías | `expectedDentition` |
+| --- | --- | --- | --- | --- |
+| 0 a 7 días | `NEWBORN` | — | — | `ERUPTING` |
+| 8 días a 2 | `SUCKLING` | — | — | `MILK_TEETH` |
+| 3 a 5 | `WEANED` | `PRE_SHOW` | 3–5 | `MILK_TEETH` |
+| 6 a 10 | `REARING` | `FUTURE_JUNIOR` | 6–8 / 9–10 | `MILK_TEETH` |
+| 11 a 12 | `REARING` | `FUTURE_SENIOR` | 11–12 | `MILK_TEETH` |
+| 13 a 20 | `YOUNG_ADULT` | `JUNIOR` | 13–16 / 17–20 | `TWO_TEETH` |
+| 21 a 28 | `EARLY_ADULT` | `YOUNG` | 21–24 / 25–28 | `FOUR_TEETH` |
+| 29 a 36 | `ADULT` | `ADULT` | 29–32 / 33–36 | `SIX_TO_FULL_MOUTH` |
+| 37 o más | `SENIOR` | `SENIOR` | 37+ | `FULL_MOUTH_WORN` |
+
+La tabla de la cabaña dejaba sin etapa el tramo de 2 a 3 meses: se incluyó en `SUCKLING`, porque el destete es a los 3 meses. La API no valida los requisitos de pista (hembras `YOUNG` preñadas o paridas, `ADULT` con cría al pie): queda para el módulo de comercialización.
+
+### Peso ajustado
+
+Lleva el peso a una edad estándar para comparar animales pesados a edades distintas. Solo usa pesajes con balanza (`isEstimated: false`).
+
+| Campo | Edad estándar | Pesajes que se usan |
+| --- | --- | --- |
+| `weaning` | 90 días (destete) | entre 60 y 120 días |
+| `sixMonths` | 180 días | entre 135 y 225 días |
+| `yearling` | 365 días | entre 305 y 425 días |
+
+`method`: `EXACT` (pesado justo a esa edad), `INTERPOLATED` (entre el pesaje anterior y el posterior más cercanos) o `PROJECTED` (un solo pesaje en la ventana, proyectado con la ganancia media desde el peso al nacer; requiere el pesaje `BIRTH`). Sin pesajes en la ventana, `null`. No se corrige por tipo de parto ni por edad de la madre: el reporte de crecimiento los muestra por separado.
+
+### Pico de crecimiento
+
+`peak` es el tramo entre dos pesajes con la **mayor ganancia diaria**: cuánto y a qué edad creció más rápido el animal. Usa los pesajes con balanza y, si no hay pesaje en el día 0, el peso al nacer como primer punto.
+
+- Un tramo de menos de **14 días** se extiende hasta el pesaje siguiente: entre pesajes muy cercanos, el error de la balanza pesa más que la ganancia real.
+- La edad del pico es la **mitad del tramo** (`ageDays`), con sus meses cumplidos (`ageMonths`) y su etapa (`stage`).
+- Ante un empate gana el tramo más temprano. `null` con menos de dos pesajes o si ningún tramo ganó peso.
+- La precisión depende de la frecuencia de pesaje: con un pesaje cada 3 meses, el pico solo dice en qué trimestre creció más.
+
+```jsonc
+"peak": {
+  "dailyGainG": 267,   // g/día en el tramo
+  "fromAgeDays": 30,   // edad (días) del pesaje al inicio
+  "toAgeDays": 60,     // edad (días) del pesaje al final
+  "ageDays": 45,       // edad del pico (mitad del tramo)
+  "ageMonths": 1,
+  "stage": "SUCKLING"
+}
+```
+
+### `GET /indicators/herd`
+
+**Permisos:** `indicators:read` + `animals:read`. Composición de los animales vivos **hoy**.
+
+| Query | Tipo | Descripción |
+| --- | --- | --- |
+| `species` | `SHEEP` \| `GOAT` | Opcional |
+
+```jsonc
+{
+  "date": "2026-12-17",
+  "total": 312,
+  "bySpecies": [ { "key": "SHEEP", "males": 80, "females": 190, "total": 270 }, { "key": "GOAT", ... } ],
+  "byStage": [ { "key": "NEWBORN", "males": 0, "females": 1, "total": 1 }, ..., { "key": null, ... } ],  // null: sin fecha de nacimiento (solo si hay)
+  "byShowCategory": [ { "key": "PRE_SHOW", ... }, ... ],   // solo animales desde el destete
+  "byGeneticCategory": [ { "key": "PO", ... }, { "key": null, ... } ]  // solo los grupos con animales
+}
+```
+
+Todas las etapas y categorías de pista aparecen en orden de edad, aunque tengan 0.
+
+### `GET /indicators/inventory-flow`
+
+**Permisos:** `indicators:read` + `animals:read`. Existencias, entradas y salidas de cada mes.
+
+| Query | Tipo | Descripción |
+| --- | --- | --- |
+| `species` | `SHEEP` \| `GOAT` | Opcional |
+| `from`, `to` | `YYYY-MM` | Primer y último mes. Por defecto, los últimos 12 meses (incluye el actual). Máximo 60 meses. |
+
+```jsonc
+{
+  "months": [
+    {
+      "month": "2026-01",
+      "opening": 290,                     // existencias el día 1
+      "entries": { "total": 12, "byOrigin": { "BORN_ON_FARM": 10, "PURCHASE": 2, "DONATION": 0, "GIFT": 0, "INITIAL_STOCK": 0 } },
+      "exits": { "total": 5, "byStatus": { "SOLD": 3, "DEAD": 2 } },  // solo los motivos con salidas
+      "closing": 297                      // = opening + entradas − salidas = opening del mes siguiente
+    }
+  ],
+  "excludedWithoutExitDate": 32           // salidas históricas sin fecha: no se cuentan en ningún mes
+}
+```
+
+La entrada es el nacimiento (nacidos en la cabaña) o la fecha de ingreso (si falta, la de nacimiento). Un animal sin ninguna de las dos cuenta como presente desde antes de cualquier período. El cierre del mes actual coincide con los vivos de [`/indicators/herd`](#get-indicatorsherd).
+
+### `GET /indicators/growth`
+
+**Permisos:** `indicators:read` + `animals:read`. Crecimiento de los animales **nacidos** en el período.
+
+| Query | Tipo | Descripción |
+| --- | --- | --- |
+| `species` **\*** | `SHEEP` \| `GOAT` | Obligatoria: ovinos y caprinos crecen distinto |
+| `sex` | `MALE` \| `FEMALE` | Opcional |
+| `bornFrom`, `bornTo` | `YYYY-MM-DD` | Por defecto, los nacidos en los últimos 2 años |
+
+```jsonc
+{
+  "species": "SHEEP", "bornFrom": "2024-12-17", "bornTo": "2026-12-17",
+  "summary": {                            // GrowthStats
+    "animals": 120,
+    "birthWeightKg":         { "n": 98, "mean": 3.9, "min": 2.1, "max": 5.6 },   // n: animales con dato
+    "weaningWeightKg":       { "n": 71, "mean": 21.4, "min": 12, "max": 31.2 },
+    "sixMonthsWeightKg":     { ... }, "yearlingWeightKg": { ... },
+    "preWeaningDailyGainG":  { ... }, "postWeaningDailyGainG": { ... },
+    "peakDailyGainG":        { "n": 80, "mean": 251.3, "min": 120, "max": 410 },  // g/día en el pico de cada animal
+    "peakAgeDays":           { "n": 80, "mean": 52.4, "min": 15, "max": 160 }     // edad (días) del pico
+  },
+  "bySex":       [ { "sex": "MALE", ...GrowthStats }, ... ],
+  "byBirthType": [ { "birthType": "SINGLE", ...GrowthStats }, ... ],   // SINGLE, TWIN, TRIPLE_OR_MORE, UNKNOWN
+  "bySire":      [ { "sire": { "id": "...", "earTag": "611", "name": "VESUVIO" }, ...GrowthStats } ],  // de mayor a menor peso al destete; sire null: sin padre
+  // Etapa en que los animales tuvieron su pico, en orden de edad (solo etapas con animales).
+  "peakByStage": [
+    { "stage": "SUCKLING", "animals": 58, "share": 72.5, "meanDailyGainG": 268 },  // share: % de los animales con pico
+    { "stage": "WEANED", "animals": 19, "share": 23.8, "meanDailyGainG": 214 },
+    ...
+  ],
+  "animals": [
+    {
+      "id": "...", "earTag": "CSR-216", "name": null, "sex": "MALE", "status": "ALIVE",
+      "birthDate": "2026-01-01", "birthType": "TWIN",
+      "sire": { "id": "...", "earTag": "611", "name": "VESUVIO" },
+      "birthWeightKg": 4,
+      "weaning": { "ageDays": 90, "weightKg": 20, "method": "INTERPOLATED" },
+      "sixMonths": null, "yearling": null,
+      "preWeaningDailyGainG": 178, "postWeaningDailyGainG": null,
+      "peak": { "dailyGainG": 245, "fromAgeDays": 28, "toAgeDays": 59, "ageDays": 44, "ageMonths": 1, "stage": "SUCKLING" }  // null
+    }
+  ]
+}
+```
+
+`birthType` sale de las crías del parto en que nació (vivas y muertas). `UNKNOWN`: sin parto registrado (compras, inventario inicial).
+
+### `GET /indicators/mortality`
+
+**Permisos:** `indicators:read` + `animals:read`.
+
+| Query | Tipo | Descripción |
+| --- | --- | --- |
+| `species` | `SHEEP` \| `GOAT` | Opcional |
+| `from`, `to` | `YYYY-MM-DD` | Por defecto, el último año hasta hoy |
+
+```jsonc
+{
+  "from": "2025-12-17", "to": "2026-12-17",
+  "deaths": {
+    "total": 14,
+    "byCause": [ { "cause": "NEONATAL_WEAKNESS", "total": 6 }, { "cause": null, "total": 3 } ],  // null: sin causa registrada
+    "byStage": [ { "stage": "SUCKLING", "total": 8 }, ... ],   // etapa a la fecha de la muerte
+    "bySex": { "key": "ALL", "males": 6, "females": 8, "total": 14 },
+    "byMonth": [ { "month": "2025-12", "total": 1 }, ... ]      // todos los meses del período
+  },
+  "exposed": 340,          // animales que estuvieron en la cabaña en algún momento del período
+  "mortalityRate": 4.1,    // % de muertes sobre expuestos; null sin expuestos
+  "lost": 1,               // perdidos (LOST) en el período
+  "preWeaning": {          // cohorte de nacidos en la cabaña dentro del período
+    "born": 60, "diedBeforeWeaning": 7, "rate": 11.7,
+    "stillSuckling": 9     // todavía no cumplen 3 meses: la tasa puede subir
+  },
+  "atBirth": { "births": 40, "offspring": 63, "stillborn": 3, "rate": 4.8 }  // partos del período
+}
+```
+
+### `GET /indicators/health-costs`
+
+**Permisos:** `indicators:read` + `health:read`. Costos del registro sanitario (Bs).
+
+| Query | Tipo | Descripción |
+| --- | --- | --- |
+| `species` | `SHEEP` \| `GOAT` | Opcional. Con especie no se incluyen los eventos generales (limpieza de corral). |
+| `from`, `to` | `YYYY-MM-DD` | Por defecto, el último año hasta hoy |
+
+```jsonc
+{
+  "from": "2025-12-17", "to": "2026-12-17",
+  "totalCost": 4820.5,
+  "generalEventsCost": 300,      // parte de eventos sin animal
+  "records": 950,
+  "recordsWithoutCost": 410,     // sin costo cargado: el total puede estar subestimado
+  "costPerAnimal": 13.29,        // (total − eventos generales) / animales expuestos en el período
+  "byType": [ { "type": "VACCINATION", "records": 300, "cost": 2100 }, ... ],
+  "byMonth": [ { "month": "2026-01", "cost": 410 }, ... ],   // solo meses con registros
+  "topProducts": [ { "productId": "...", "name": "Ivomec", "records": 120, "cost": 960 } ]  // 10 de mayor costo
+}
+```
+
+| Código (todos los indicadores) | Causa |
+| --- | --- |
+| `400` | Fecha o mes mal escrito, `from` posterior a `to`, o más de 60 meses en `inventory-flow`. |
+| `403` | Falta alguno de los permisos. |
 
 ---
 
@@ -2470,7 +2691,30 @@ AnimalResumen más estos campos:
   "sourceFarm": null,
   "statusDate": null,                     // "YYYY-MM-DD" si no está ALIVE
   "statusReason": null,
+  "deathCause": null,                     // solo en DEAD: ver Valores fijos
   "notes": null,
+  // Edad: hoy si está en la cabaña; si salió, a la fecha de salida. null sin fecha
+  // de nacimiento. Meses = meses calendario cumplidos. Ver "Clasificación por edad".
+  "age": {
+    "at": "2026-12-17",
+    "ageDays": 350,
+    "ageMonths": 11,
+    "stage": "REARING",                   // etapa de manejo
+    "showCategory": "FUTURE_SENIOR",      // categoría de pista; null antes del destete
+    "showSubcategory": { "fromMonths": 11, "toMonths": 12 },  // toMonths null: sin límite
+    "expectedDentition": "MILK_TEETH"
+  },
+  // Crecimiento (null sin fecha de nacimiento). Ver "Peso ajustado".
+  "growth": {
+    "birthWeightKg": 4,
+    "weaning":   { "ageDays": 90,  "weightKg": 20, "method": "INTERPOLATED" },  // null
+    "sixMonths": { "ageDays": 180, "weightKg": 33, "method": "PROJECTED" },     // null
+    "yearling":  null,
+    "preWeaningDailyGainG": 178,          // g/día del nacimiento al destete; null
+    "postWeaningDailyGainG": 144,         // g/día del destete a los 180 días; null
+    // Pico de crecimiento: tramo de mayor ganancia diaria. Ver "Pico de crecimiento". null
+    "peak": { "dailyGainG": 245, "fromAgeDays": 28, "toAgeDays": 59, "ageDays": 44, "ageMonths": 1, "stage": "SUCKLING" }
+  },
   // Aviso de nombre repetido (no impide guardar): otros animales de la especie con el
   // mismo nombre, como en GET /animals/name-check. [] si no se repite o no tiene nombre.
   "nameDuplicates": [ { "id": "...", "earTag": "161", "name": "SOL", "isExternal": false, "status": "ALIVE" } ],
@@ -2688,6 +2932,7 @@ AnimalResumen más estos campos:
 | `GIFTED` | `status` (animal) | Regalado |
 | `EXCHANGED` | `status` (animal) | Intercambiado por otro animal |
 | `LOST` | `status` (animal) | Perdido o extraviado |
+| `DISEASE` / `PARASITISM` / `BIRTH_COMPLICATION` / `NEONATAL_WEAKNESS` / `PREDATOR` / `ACCIDENT` / `POISONING` / `OLD_AGE` / `UNKNOWN` / `OTHER` | `deathCause` | Enfermedad / Parasitosis / Complicación del parto / Debilidad del recién nacido / Predador / Accidente / Intoxicación / Vejez / Desconocida / Otra |
 | `BORN_ON_FARM` | `entryOrigin` | Nacido en la cabaña |
 | `PURCHASE` | `entryOrigin` | Comprado a otra cabaña |
 | `DONATION` | `entryOrigin` | Recibido en donación |
@@ -2745,3 +2990,8 @@ AnimalResumen más estos campos:
 | `PARENTAGE` / `MISSING_RECORD` / `DATES` / `IDENTIFIER` / `OTHER` | `category` (aviso de revisión) | Madre o padre / Falta un registro / Fechas / Identificación / Otro |
 | `OPEN` / `RESOLVED` | `status` (aviso de revisión) | Pendiente / Corregido |
 | `ANIMAL` / `BIRTH` / `BREEDING_SERVICE` | `entityType` (aviso de revisión) | Animal / Parto / Monta |
+| `NEWBORN` / `SUCKLING` / `WEANED` / `REARING` / `YOUNG_ADULT` / `EARLY_ADULT` / `ADULT` / `SENIOR` | `stage` (edad) | Recién nacido / Lactante / Destetado / Recría (borrego, chivato) / Joven adulto / Adulto joven / Adulto pleno / Adulto sénior |
+| `PRE_SHOW` / `FUTURE_JUNIOR` / `FUTURE_SENIOR` / `JUNIOR` / `YOUNG` / `ADULT` / `SENIOR` | `showCategory` (pista) | Pre-pista / Futuro menor / Futuro mayor / Borrego (joven menor) / Ovino o caprino joven / Adulto / Adulto mayor (sénior) |
+| `ERUPTING` / `MILK_TEETH` / `TWO_TEETH` / `FOUR_TEETH` / `SIX_TO_FULL_MOUTH` / `FULL_MOUTH_WORN` | `expectedDentition` | Sin dientes o brotando / Dientes de leche / 2 dientes / 4 dientes / 6 dientes a boca llena / Boca llena o rasamiento |
+| `EXACT` / `INTERPOLATED` / `PROJECTED` | `method` (peso ajustado) | Pesado a esa edad / Interpolado entre dos pesajes / Proyectado desde el peso al nacer |
+| `SINGLE` / `TWIN` / `TRIPLE_OR_MORE` / `UNKNOWN` | `birthType` (indicadores) | Parto simple / Mellizos / Trillizos o más / Sin parto registrado |

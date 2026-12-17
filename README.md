@@ -1,6 +1,6 @@
 # Santa Rosa — Backend
 
-API del sistema Santa Rosa: autenticación, usuarios, roles y permisos, áreas, inventario de animales (ovinos y caprinos) con su control de peso y registro sanitario, y reproducción (montas, partos y categoría genética).
+API del sistema Santa Rosa: autenticación, usuarios, roles y permisos, áreas, inventario de animales (ovinos y caprinos) con su control de peso y registro sanitario, reproducción (montas, partos y categoría genética) e indicadores productivos (rebaño por edad, inventario mensual, crecimiento, mortalidad y costos sanitarios).
 
 **Stack:** NestJS 11 · TypeORM · PostgreSQL 17 · pnpm. Referencia de endpoints en [docs/API.md](docs/API.md) y Swagger en `/docs`.
 

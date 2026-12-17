@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import {
+  DEATH_CAUSE_LABEL,
   DOSE_UNIT_LABEL,
   ENTRY_ORIGIN_LABEL,
   GENETIC_CATEGORY_LABEL,
@@ -126,6 +127,12 @@ export class XlsxExportBuilder {
           { header: 'Estado', key: 'status', labels: STATUS_LABEL, width: 18 },
           { header: 'Fecha del estado', key: 'status_date', kind: 'date' },
           { header: 'Detalle del estado', key: 'status_reason', width: 24 },
+          {
+            header: 'Causa de muerte',
+            key: 'death_cause',
+            labels: DEATH_CAUSE_LABEL,
+            width: 22,
+          },
           {
             header: 'Peso al nacer (kg)',
             key: 'birth_weight_kg',

@@ -26,7 +26,8 @@ El contrato completo de cada endpoint (todos los campos, todos los códigos de e
 18. [Módulo: Datos por revisar](#18-módulo-datos-por-revisar)
 19. [Módulo: Copias de seguridad](#19-módulo-copias-de-seguridad)
 20. [Módulo: Notificaciones y controles](#20-módulo-notificaciones-y-controles)
-21. [Orden sugerido de implementación](#21-orden-sugerido-de-implementación)
+21. [Módulo: Indicadores](#21-módulo-indicadores)
+22. [Orden sugerido de implementación](#22-orden-sugerido-de-implementación)
 
 ---
 
@@ -344,6 +345,8 @@ export const can = (granted: string[], ...required: Permission[]) =>
 | Aviso "Datos por revisar" en fichas y listados, y menú **Datos por revisar** | `reviews:read` |
 | Botón "Marcar como corregido" y "Reabrir" | `reviews:resolve` |
 | Recordatorios en el inicio | `animals:read` + `health:read` (diagnósticos y partos: + `reproduction:read`) |
+| Menú **Indicadores** (rebaño, inventario, crecimiento, mortalidad) | `indicators:read` + `animals:read` |
+| Pestaña **Costos sanitarios** de Indicadores | `indicators:read` + `health:read` |
 
 Proteja también las **rutas**, no solo los botones: si el usuario entra a una URL sin el permiso, muestre "No tiene acceso" en lugar de una pantalla vacía.
 
@@ -477,6 +480,56 @@ export type Species = 'SHEEP' | 'GOAT';
 export type Sex = 'MALE' | 'FEMALE';
 export type AnimalStatus = 'ALIVE' | 'DEAD' | 'SOLD' | 'SLAUGHTERED' | 'GIFTED' | 'EXCHANGED' | 'LOST';
 export type EntryOrigin = 'BORN_ON_FARM' | 'PURCHASE' | 'DONATION' | 'GIFT' | 'INITIAL_STOCK';
+export type DeathCause =
+  | 'DISEASE' | 'PARASITISM' | 'BIRTH_COMPLICATION' | 'NEONATAL_WEAKNESS' | 'PREDATOR'
+  | 'ACCIDENT' | 'POISONING' | 'OLD_AGE' | 'UNKNOWN' | 'OTHER';
+export type AgeStage =
+  | 'NEWBORN' | 'SUCKLING' | 'WEANED' | 'REARING' | 'YOUNG_ADULT' | 'EARLY_ADULT' | 'ADULT' | 'SENIOR';
+export type ShowCategory =
+  | 'PRE_SHOW' | 'FUTURE_JUNIOR' | 'FUTURE_SENIOR' | 'JUNIOR' | 'YOUNG' | 'ADULT' | 'SENIOR';
+export type ExpectedDentition =
+  | 'ERUPTING' | 'MILK_TEETH' | 'TWO_TEETH' | 'FOUR_TEETH' | 'SIX_TO_FULL_MOUTH' | 'FULL_MOUTH_WORN';
+export type AdjustmentMethod = 'EXACT' | 'INTERPOLATED' | 'PROJECTED';
+
+/** Edad del animal (hoy, o a la fecha de salida). */
+export interface AgeClassification {
+  at: DateOnly;
+  ageDays: number;
+  /** Meses calendario cumplidos. */
+  ageMonths: number;
+  stage: AgeStage;
+  /** null antes del destete. */
+  showCategory: ShowCategory | null;
+  /** toMonths null: sin límite (sénior). */
+  showSubcategory: { fromMonths: number; toMonths: number | null } | null;
+  expectedDentition: ExpectedDentition;
+}
+
+export interface AdjustedWeight {
+  ageDays: number; // 90, 180 o 365
+  weightKg: number;
+  method: AdjustmentMethod;
+}
+
+/** Tramo entre pesajes con la mayor ganancia diaria. */
+export interface GrowthPeak {
+  dailyGainG: number;
+  fromAgeDays: number;
+  toAgeDays: number;
+  ageDays: number;           // edad del pico: mitad del tramo
+  ageMonths: number | null;
+  stage: AgeStage | null;
+}
+
+export interface GrowthProfile {
+  birthWeightKg: number | null;
+  weaning: AdjustedWeight | null;   // 90 días
+  sixMonths: AdjustedWeight | null; // 180 días
+  yearling: AdjustedWeight | null;  // 365 días
+  preWeaningDailyGainG: number | null;
+  postWeaningDailyGainG: number | null;
+  peak: GrowthPeak | null;          // null: menos de dos pesajes o sin ganancia
+}
 export type GeneticCategory = 'COMMERCIAL' | 'BASE' | 'G1' | 'G2' | 'G3' | 'G4' | 'PO';
 
 export interface Breed extends Audit {
@@ -552,7 +605,13 @@ export interface AnimalDetail extends AnimalSummary, Audit {
   sourceFarm: string | null;
   statusDate: DateOnly | null;
   statusReason: string | null;
+  /** Solo en DEAD; null en los muertos registrados antes de existir el campo. */
+  deathCause: DeathCause | null;
   notes: string | null;
+  /** null sin fecha de nacimiento (o salida sin fecha). */
+  age: AgeClassification | null;
+  /** null sin fecha de nacimiento. */
+  growth: GrowthProfile | null;
 }
 
 /** Cuerpo de POST /animals. En PATCH, todos opcionales y varios anulables. */
@@ -899,6 +958,74 @@ export const ENTRY_ORIGIN_LABEL: Record<EntryOrigin, string> = {
   DONATION: 'Donación',
   GIFT: 'Regalo',
   INITIAL_STOCK: 'Inventario inicial',
+};
+
+export const DEATH_CAUSE_LABEL: Record<DeathCause, string> = {
+  DISEASE: 'Enfermedad',
+  PARASITISM: 'Parasitosis',
+  BIRTH_COMPLICATION: 'Complicación del parto',
+  NEONATAL_WEAKNESS: 'Debilidad del recién nacido',
+  PREDATOR: 'Predador',
+  ACCIDENT: 'Accidente',
+  POISONING: 'Intoxicación',
+  OLD_AGE: 'Vejez',
+  UNKNOWN: 'Desconocida',
+  OTHER: 'Otra',
+};
+
+export const AGE_STAGE_LABEL: Record<AgeStage, string> = {
+  NEWBORN: 'Recién nacido',
+  SUCKLING: 'Lactante',
+  WEANED: 'Destetado',
+  REARING: 'Recría',
+  YOUNG_ADULT: 'Joven adulto',
+  EARLY_ADULT: 'Adulto joven',
+  ADULT: 'Adulto pleno',
+  SENIOR: 'Adulto sénior',
+};
+
+/** Nombre común según la especie (para el encabezado de la ficha). */
+export const AGE_STAGE_COMMON_NAME: Record<AgeStage, Record<Species, string>> = {
+  NEWBORN: { SHEEP: 'Cordero neonato', GOAT: 'Cabrito neonato' },
+  SUCKLING: { SHEEP: 'Cordero', GOAT: 'Cabrito' },
+  WEANED: { SHEEP: 'Cordero destetado', GOAT: 'Cabrito destetado' },
+  REARING: { SHEEP: 'Borrego', GOAT: 'Chivato' },
+  YOUNG_ADULT: { SHEEP: 'Borregón', GOAT: 'Chivo joven' },
+  EARLY_ADULT: { SHEEP: 'Oveja / Carnero', GOAT: 'Cabra / Chivo' },
+  ADULT: { SHEEP: 'Oveja / Carnero', GOAT: 'Cabra / Chivo' },
+  SENIOR: { SHEEP: 'Oveja / Carnero', GOAT: 'Cabra / Chivo' },
+};
+
+export const SHOW_CATEGORY_LABEL: Record<ShowCategory, string> = {
+  PRE_SHOW: 'Pre-pista',
+  FUTURE_JUNIOR: 'Futuro menor',
+  FUTURE_SENIOR: 'Futuro mayor',
+  JUNIOR: 'Borrego (joven menor)',
+  YOUNG: 'Joven',
+  ADULT: 'Adulto',
+  SENIOR: 'Adulto mayor',
+};
+
+export const DENTITION_LABEL: Record<ExpectedDentition, string> = {
+  ERUPTING: 'Sin dientes o brotando',
+  MILK_TEETH: 'Dientes de leche',
+  TWO_TEETH: '2 dientes',
+  FOUR_TEETH: '4 dientes',
+  SIX_TO_FULL_MOUTH: '6 dientes a boca llena',
+  FULL_MOUTH_WORN: 'Boca llena o rasamiento',
+};
+
+export const ADJUSTMENT_METHOD_LABEL: Record<AdjustmentMethod, string> = {
+  EXACT: 'Pesado a esa edad',
+  INTERPOLATED: 'Interpolado entre dos pesajes',
+  PROJECTED: 'Proyectado desde el peso al nacer',
+};
+
+export const BIRTH_TYPE_LABEL: Record<'SINGLE' | 'TWIN' | 'TRIPLE_OR_MORE' | 'UNKNOWN', string> = {
+  SINGLE: 'Simple',
+  TWIN: 'Mellizos',
+  TRIPLE_OR_MORE: 'Trillizos o más',
+  UNKNOWN: 'Sin parto registrado',
 };
 
 export const WEIGHING_TYPE_LABEL: Record<WeighingType, string> = {
@@ -1488,6 +1615,7 @@ async function saveAnimal(input: AnimalInput) {
 ```
 
 - Botón "Registrar salida" en la ficha, con un modal: tipo (Muerte / Venta / Faena / Regalo / Intercambio), fecha (obligatoria, no futura ni anterior al nacimiento o al ingreso) y motivo o detalle (máx. 500: causa de muerte, comprador, etc.).
+- **Muerte:** muestre un select **"Causa de muerte"** (`deathCause`, con `DEATH_CAUSE_LABEL`) y hágalo **obligatorio en el formulario**: la API lo acepta vacío, pero sin causa la muerte cuenta como "sin causa" en los indicadores de mortalidad. Ofrezca "Desconocida" (`UNKNOWN`) para cuando no se sabe. No envíe `deathCause` con otro estado (`400`). En la ficha de un animal muerto, muestre la causa junto a la fecha.
 - Si el animal no está vivo, muestre el estado, la fecha y el motivo de forma destacada, y ofrezca "Corregir: volver a Vivo" (`{ "status": "ALIVE" }`), que borra la fecha y el motivo.
 - **Período de retiro:**
   - **Faena** en retiro → `409` con `code: 'WITHDRAWAL_PERIOD'` y `body.withdrawal.endsOn`. Muestre "No se puede faenar hasta el …". Si el usuario tiene `health:override-withdrawal`, ofrezca "Autorizar de todos modos": pida el motivo y reenvíe con `overrideWithdrawal: true` y `overrideReason`.
@@ -1563,6 +1691,8 @@ Si usa el cliente HTTP de la [sección 2](#2-cliente-http-tokens-refresh-y-error
 Estructura sugerida de la ficha (`GET /animals/:id`):
 
 - **Encabezado:** foto principal, arete, nombre, especie, raza, sexo, edad, estado e insignias (externo, caso especial).
+  - **Edad:** use `age` (no la calcule en el navegador): *"11 meses · Recría (Borrego) · Futuro mayor 11–12 m · Dientes de leche"*, con `AGE_STAGE_LABEL`, `AGE_STAGE_COMMON_NAME[stage][species]`, `SHOW_CATEGORY_LABEL` y `DENTITION_LABEL`. Si el animal salió, `age` es a la fecha de salida: diga "tenía". Con `age: null`, "Edad desconocida".
+  - **Crecimiento** (junto a los pesos): peso al nacer, pesos ajustados a 90/180/365 días y ganancias diarias (`growth`). Indique el `method` con un ícono o tooltip (`ADJUSTMENT_METHOD_LABEL`); "—" si es `null`. Muestre también el **pico de crecimiento** (`growth.peak`): "Pico: 245 g/día a los 44 días (1 mes, lactante)", con el tramo `fromAgeDays`–`toAgeDays` en un tooltip. En el gráfico de pesos, resalte ese tramo.
 - **Datos:** identificación, registros, nacimiento y destete, ingreso, observaciones.
 - **Genealogía:** árbol de `GET /animals/:id/pedigree` ([12.7.1](#1271-árbol-genealógico)). No pida la ficha de cada padre para sacar los abuelos: el endpoint trae todo en una sola consulta.
 - **Crías:** `GET /animals?parentId=<id>`. Devuelve las crías de la cabaña donde el animal es madre o padre. Funciona igual para un reproductor externo.
@@ -1932,7 +2062,7 @@ Después de guardar, muestre los `warnings` de la respuesta.
 #### Muerte de la madre durante la gestación
 
 - **Botón "Registrar muerte de la madre"**, solo en Sin diagnóstico o Preñada, y solo si el usuario tiene `reproduction:write` **y** `animals:change-status`.
-- **Diálogo:** fecha (obligatoria, no futura) y causa (opcional). Antes de confirmar, avise: *"La hembra pasará a **Muerto** en el inventario."* Si `expectedFetusCount` tiene valor, agregue: *"Se registrarán N fetos perdidos."*
+- **Diálogo:** fecha (obligatoria, no futura), causa en texto (opcional) y "Causa de muerte" (`deathCause`, select con `DEATH_CAUSE_LABEL`; pídala igual que en la salida del inventario). Antes de confirmar, avise: *"La hembra pasará a **Muerto** en el inventario."* Si `expectedFetusCount` tiene valor, agregue: *"Se registrarán N fetos perdidos."*
 - **Envío:** `POST /breeding/services/:id/dam-death`. La respuesta es la monta actualizada (`status: 'DAM_DIED'`). Invalide también las consultas del animal (ficha, inventario), porque su estado cambió.
 - **En la ficha:** muestre una franja con la fecha, la causa y, si `damDeath.lostFetuses` tiene valor, "N fetos perdidos". Si `confirmedPregnancy` es `false`, aclare "sin preñez confirmada".
 - **"Anular muerte":** confirme con *"La hembra volverá a estar Viva en el inventario."* y envíe `DELETE /breeding/services/:id/dam-death`.
@@ -2381,7 +2511,30 @@ En `/configuracion`, una sección **"Controles y avisos"**, visible con `notific
 
 ---
 
-## 21. Orden sugerido de implementación
+## 21. Módulo: Indicadores
+
+Tablero de solo lectura con los datos ya cargados. Detalle de cada respuesta en [API.md](API.md#indicadores).
+
+- **Dónde:** menú **Indicadores**, visible con `indicators:read` + `animals:read`. La pestaña **Costos sanitarios** pide además `health:read`: ocúltela sin ese permiso.
+- **Filtro común:** especie (Todas / Ovinos / Caprinos). En **Crecimiento** la especie es obligatoria: preseleccione Ovinos.
+- **Pestañas sugeridas:**
+
+| Pestaña | Endpoint | Qué mostrar |
+| --- | --- | --- |
+| Rebaño | `GET /indicators/herd` | Tarjeta con el total; barras apiladas machos/hembras por **etapa** (`byStage`, en el orden recibido) y por **categoría de pista**; tabla por categoría genética. Una barra "Sin fecha de nacimiento" si aparece `key: null`. |
+| Inventario | `GET /indicators/inventory-flow` | Línea de existencias al cierre por mes y barras de entradas (por origen) y salidas (por motivo). Si `excludedWithoutExitDate > 0`: *"N salidas antiguas sin fecha no se cuentan en ningún mes"*. Selector de meses (máx. 60). |
+| Crecimiento | `GET /indicators/growth` | Tarjetas con el promedio de peso al nacer, al destete (90 d), a 6 meses y al año, y la ganancia antes del destete; junto a cada promedio, `n` ("sobre 71 animales"). Tarjeta **Pico de crecimiento**: ganancia media en el pico (`summary.peakDailyGainG`) y edad media (`summary.peakAgeDays`, en días y meses), más un gráfico de barras de `peakByStage` (en qué etapa crece más el rebaño). Tablas por sexo, tipo de parto y padre (ranking de padres por peso al destete de sus crías). Tabla de animales ordenable, con enlace a la ficha y columnas de pico (g/día y edad). |
+| Mortalidad | `GET /indicators/mortality` | Tarjetas: muertes, tasa (`mortalityRate` %), mortalidad pre-destete (`preWeaning.rate`) y al nacer (`atBirth.rate`). Torta o barras por causa (`cause: null` = "Sin causa registrada") y por etapa; barras por mes. Si `preWeaning.stillSuckling > 0`: *"N crías todavía no llegan al destete"*. |
+| Costos sanitarios | `GET /indicators/health-costs` | Total, costo por animal, por tipo, por mes y los 10 productos más costosos. Si `recordsWithoutCost > 0`: *"N registros sin costo cargado: el total puede ser mayor"*. |
+
+- **Períodos:** por defecto la API usa el último año (inventario: 12 meses; crecimiento: nacidos en 2 años). Muestre las fechas que devuelve la respuesta (`from`/`to`, `bornFrom`/`bornTo`), no las del formulario.
+- **Nulos:** un indicador `null` (sin datos suficientes) se muestra como "—", nunca como 0.
+- **Porcentajes:** vienen ya en % con un decimal (`16.7` = 16,7 %).
+- **Montos:** en bolivianos (Bs).
+
+---
+
+## 22. Orden sugerido de implementación
 
 1. **Base:** cliente HTTP con refresh ([sección 2](#2-cliente-http-tokens-refresh-y-errores)), tipos y etiquetas.
 2. **Autenticación:** login, cambio de contraseña obligatorio, sesión al recargar, logout, guard de rutas.
@@ -2400,6 +2553,7 @@ En `/configuracion`, una sección **"Controles y avisos"**, visible con `notific
 15. **Recordatorios** en el inicio.
 16. **Reproducción:** formulario de monta con revisión en vivo, listado por estado, diagnóstico, parto con una fila por cría, pestaña en la ficha, indicadores, confirmación de categoría.
 17. **Notificaciones y controles:** campana con consulta cada 60 s, pantalla de controles con justificación (individual y múltiple), configuración, y por último el service worker con las notificaciones push.
+18. **Indicadores:** edad y crecimiento en la ficha del animal, causa de muerte en la salida, y el tablero ([sección 21](#21-módulo-indicadores)).
 
 ### Checklist rápido
 
@@ -2415,6 +2569,8 @@ En `/configuracion`, una sección **"Controles y avisos"**, visible con `notific
 - [ ] Los pesos al nacer y al destete se registran como pesajes, no en el formulario del animal.
 - [ ] Las advertencias de pesaje (`warnings`) se muestran; el pesaje ya está guardado.
 - [ ] La faena maneja `WITHDRAWAL_PERIOD` (y la autorización con permiso); la venta muestra `warnings`.
+- [ ] La salida por muerte (y la muerte de la madre en una monta) pide la causa de muerte (`deathCause`).
+- [ ] La edad del animal se muestra con `age` de la API, no calculada en el navegador.
 - [ ] Los lotes (pesaje y aplicación masiva) marcan las filas de `errors` cuando responden `400`.
 - [ ] El formulario de monta llama a `POST /breeding/check` y muestra bloqueos, avisos y la categoría esperada antes de guardar.
 - [ ] `KINSHIP_CONFLICT` muestra el parentesco y, solo con `canOverride`, la opción de autorizar con justificación.

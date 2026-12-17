@@ -17,7 +17,10 @@ import {
 import { Type } from 'class-transformer';
 import { PaginationQueryDto } from '@shared/application/dtos/pagination-query.dto';
 import { BooleanQuery } from '@shared/application/transformers/boolean-query.transformer';
-import { Species } from '@modules/animals/domain/enums/animal.enums';
+import {
+  DeathCause,
+  Species,
+} from '@modules/animals/domain/enums/animal.enums';
 import {
   MAX_LITTER_SIZE,
   MAX_SERVICE_DAYS,
@@ -263,6 +266,16 @@ export class RecordDamDeathDto {
   @MaxLength(500)
   @IsOptional()
   cause?: string;
+
+  @ApiPropertyOptional({
+    enum: DeathCause,
+    example: DeathCause.DISEASE,
+    description:
+      'Causa de muerte para el análisis de mortalidad (queda en el inventario)',
+  })
+  @IsEnum(DeathCause)
+  @IsOptional()
+  deathCause?: DeathCause;
 }
 
 export class RecordAbortionDto {

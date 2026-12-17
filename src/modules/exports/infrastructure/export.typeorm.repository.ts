@@ -48,7 +48,7 @@ export class ExportTypeormRepository {
               a.absid_registry, a.absid_certificate_code, a.external_registry,
               a.birth_date::text, ${label('d')} AS dam, ${label('s')} AS sire,
               a.entry_origin, a.entry_date::text, a.source_farm,
-              a.status, a.status_date::text, a.status_reason,
+              a.status, a.status_date::text, a.status_reason, a.death_cause,
               bw.weight_kg AS birth_weight_kg,
               ww.weighed_at::text AS weaning_date, ww.weight_kg AS weaning_weight_kg,
               lw.weighed_at::text AS last_weighed_at, lw.weight_kg AS last_weight_kg,

@@ -210,6 +210,7 @@ export class BreedingServicesService {
       status: AnimalStatus.DEAD,
       date: dto.date,
       reason: dto.cause,
+      deathCause: dto.deathCause,
     });
     return this.get(id);
   }

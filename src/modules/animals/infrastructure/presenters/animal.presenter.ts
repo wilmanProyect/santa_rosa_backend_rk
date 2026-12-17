@@ -6,6 +6,8 @@ import type { PrimaryPhotoSummary } from '../../application/services/animal-phot
 import type { WeightSummary } from '../../domain/repositories/animal-weighing.repository.interface';
 import type { AnimalWithdrawal } from '../../application/use-cases/health/health-record.service';
 import type { NameMatch } from '../../domain/repositories/animal.repository.interface';
+import type { AgeClassification } from '../../domain/animal-age';
+import type { GrowthProfile } from '../../domain/growth';
 
 export interface AnimalDetailExtras {
   primaryPhoto?: PrimaryPhotoSummary | null;
@@ -15,6 +17,10 @@ export interface AnimalDetailExtras {
   showPrice?: boolean;
   /** Otros animales de la misma especie con el mismo nombre. */
   nameDuplicates?: NameMatch[];
+  /** Edad, etapa y categoría de pista (hoy, o a la fecha de salida). */
+  age?: AgeClassification | null;
+  /** Pesos ajustados y ganancias diarias. */
+  growth?: GrowthProfile | null;
 }
 
 export class AnimalPresenter {
@@ -70,6 +76,8 @@ export class AnimalPresenter {
       weaningDate: extras.weights?.weaning?.weighedAt ?? null,
       weaningWeightKg: extras.weights?.weaning?.weightKg ?? null,
       lastWeighing: extras.weights?.last ?? null,
+      age: extras.age ?? null,
+      growth: extras.growth ?? null,
       // Período de retiro vigente hoy (null si no hay).
       withdrawal:
         extras.withdrawal?.meat || extras.withdrawal?.milk
@@ -80,6 +88,7 @@ export class AnimalPresenter {
       sourceFarm: animal.getSourceFarm(),
       statusDate: animal.getStatusDate(),
       statusReason: animal.getStatusReason(),
+      deathCause: animal.getDeathCause(),
       notes: animal.getNotes(),
       // Aviso (no bloquea): otros animales de la especie con el mismo nombre.
       nameDuplicates: extras.nameDuplicates ?? [],

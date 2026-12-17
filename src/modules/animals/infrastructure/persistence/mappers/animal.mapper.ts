@@ -36,6 +36,7 @@ export class AnimalMapper {
       status: ormEntity.status,
       statusDate: ormEntity.statusDate,
       statusReason: ormEntity.statusReason,
+      deathCause: ormEntity.deathCause,
       notes: ormEntity.notes,
       price: ormEntity.price,
       audit: {
@@ -82,6 +83,7 @@ export class AnimalMapper {
     ormEntity.status = domainModel.getStatus();
     ormEntity.statusDate = domainModel.getStatusDate();
     ormEntity.statusReason = domainModel.getStatusReason();
+    ormEntity.deathCause = domainModel.getDeathCause();
     ormEntity.notes = domainModel.getNotes();
     ormEntity.price = domainModel.getPrice();
     ormEntity.createdBy = audit.createdBy;

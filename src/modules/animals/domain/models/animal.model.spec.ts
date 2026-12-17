@@ -3,6 +3,7 @@ import { Animal } from './animal.model';
 import { Breed } from './breed.model';
 import {
   AnimalStatus,
+  DeathCause,
   EntryOrigin,
   GeneticCategory,
   Sex,
@@ -284,6 +285,38 @@ describe('Animal', () => {
           NOW,
         ),
       ).toThrow('anterior a la fecha de nacimiento');
+    });
+
+    it('guarda la causa de muerte solo en los muertos, y la borra al corregir el estado', () => {
+      const animal = buildAnimal();
+      expect(() =>
+        animal.changeStatus(
+          {
+            status: AnimalStatus.SOLD,
+            date: '2026-10-01',
+            reason: null,
+            deathCause: DeathCause.PREDATOR,
+          },
+          NOW,
+        ),
+      ).toThrow('solo se indica cuando el animal murió');
+
+      animal.changeStatus(
+        {
+          status: AnimalStatus.DEAD,
+          date: '2026-10-01',
+          reason: 'Perros',
+          deathCause: DeathCause.PREDATOR,
+        },
+        NOW,
+      );
+      expect(animal.getDeathCause()).toBe(DeathCause.PREDATOR);
+
+      animal.changeStatus(
+        { status: AnimalStatus.ALIVE, date: null, reason: null },
+        NOW,
+      );
+      expect(animal.getDeathCause()).toBeNull();
     });
 
     it('el histórico importado admite una salida sin fecha conocida', () => {

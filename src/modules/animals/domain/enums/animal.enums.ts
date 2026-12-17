@@ -57,3 +57,29 @@ export enum GeneticCategory {
   /** Puro de origen */
   PO = 'PO',
 }
+
+/**
+ * Causa de muerte (solo en animales DEAD). Permite analizar la mortalidad;
+ * el detalle sigue en el texto libre del estado.
+ */
+export enum DeathCause {
+  /** Enfermedad infecciosa o de otro tipo (neumonía, enterotoxemia...) */
+  DISEASE = 'DISEASE',
+  /** Parasitosis (gastrointestinal, hemoncosis, sarna...) */
+  PARASITISM = 'PARASITISM',
+  /** Complicación del parto (distocia, cesárea, prolapso) */
+  BIRTH_COMPLICATION = 'BIRTH_COMPLICATION',
+  /** Debilidad del recién nacido: inanición, hipotermia, rechazo de la madre */
+  NEONATAL_WEAKNESS = 'NEONATAL_WEAKNESS',
+  /** Ataque de perros, zorros, pumas u otros predadores */
+  PREDATOR = 'PREDATOR',
+  /** Accidente o traumatismo */
+  ACCIDENT = 'ACCIDENT',
+  /** Intoxicación (plantas tóxicas, químicos) */
+  POISONING = 'POISONING',
+  /** Vejez */
+  OLD_AGE = 'OLD_AGE',
+  /** No se pudo determinar */
+  UNKNOWN = 'UNKNOWN',
+  OTHER = 'OTHER',
+}

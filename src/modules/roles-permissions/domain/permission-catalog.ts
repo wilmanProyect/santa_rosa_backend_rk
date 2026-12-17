@@ -59,6 +59,8 @@ export const PERMISSIONS = {
 
   EXPORTS_DOWNLOAD: 'exports:download',
 
+  INDICATORS_READ: 'indicators:read',
+
   BACKUPS_CREATE: 'backups:create',
   BACKUPS_RESTORE: 'backups:restore',
 
@@ -302,6 +304,13 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     module: 'Exportación',
     description:
       'Exportar a Excel los animales, el registro sanitario, las montas y los partos (cada sección exige además su permiso de lectura)',
+  },
+
+  {
+    code: PERMISSIONS.INDICATORS_READ,
+    module: 'Indicadores',
+    description:
+      'Ver el tablero de indicadores: rebaño, evolución del inventario, crecimiento y mortalidad (los costos sanitarios exigen además health:read)',
   },
 
   {

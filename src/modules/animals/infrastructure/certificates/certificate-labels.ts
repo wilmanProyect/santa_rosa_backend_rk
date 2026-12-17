@@ -4,6 +4,7 @@ import {
 } from '@modules/veterinary/domain/enums/veterinary.enums';
 import {
   AnimalStatus,
+  DeathCause,
   EntryOrigin,
   GeneticCategory,
   Sex,
@@ -31,6 +32,19 @@ export const STATUS_LABEL: Record<AnimalStatus, string> = {
   [AnimalStatus.GIFTED]: 'Regalado',
   [AnimalStatus.EXCHANGED]: 'Intercambiado',
   [AnimalStatus.LOST]: 'Perdido',
+};
+
+export const DEATH_CAUSE_LABEL: Record<DeathCause, string> = {
+  [DeathCause.DISEASE]: 'Enfermedad',
+  [DeathCause.PARASITISM]: 'Parasitosis',
+  [DeathCause.BIRTH_COMPLICATION]: 'Complicación del parto',
+  [DeathCause.NEONATAL_WEAKNESS]: 'Debilidad del recién nacido',
+  [DeathCause.PREDATOR]: 'Predador',
+  [DeathCause.ACCIDENT]: 'Accidente',
+  [DeathCause.POISONING]: 'Intoxicación',
+  [DeathCause.OLD_AGE]: 'Vejez',
+  [DeathCause.UNKNOWN]: 'Desconocida',
+  [DeathCause.OTHER]: 'Otra',
 };
 
 export const ENTRY_ORIGIN_LABEL: Record<EntryOrigin, string> = {

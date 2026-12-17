@@ -8,7 +8,7 @@ import {
   MaxLength,
   ValidateIf,
 } from 'class-validator';
-import { AnimalStatus } from '../../domain/enums/animal.enums';
+import { AnimalStatus, DeathCause } from '../../domain/enums/animal.enums';
 
 export class ChangeAnimalStatusDto {
   @ApiProperty({
@@ -36,6 +36,16 @@ export class ChangeAnimalStatusDto {
   @MaxLength(500)
   @IsOptional()
   reason?: string;
+
+  @ApiPropertyOptional({
+    enum: DeathCause,
+    example: DeathCause.PREDATOR,
+    description:
+      'Causa de muerte. Solo con status DEAD (en otro estado se rechaza). Opcional para la API, pero el formulario debería pedirla: alimenta el análisis de mortalidad.',
+  })
+  @IsEnum(DeathCause)
+  @IsOptional()
+  deathCause?: DeathCause;
 
   @ApiPropertyOptional({
     default: false,

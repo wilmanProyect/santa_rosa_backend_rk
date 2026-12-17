@@ -65,6 +65,10 @@ import { NameCheckQueryDto } from '../../application/dtos/name-check-query.dto';
 import type { IAnimalWeighingRepository } from '../../domain/repositories/animal-weighing.repository.interface';
 import { Animal } from '../../domain/models/animal.model';
 import {
+  animalAge,
+  animalGrowth,
+} from '../../application/services/animal-growth';
+import {
   AUDIT_EVENTS,
   AuditEventType,
 } from '@shared/application/ports/audit-events.interface';
@@ -324,10 +328,11 @@ export class AnimalController {
   /** Ficha completa, con la miniatura de su foto principal. */
   private async present(animal: Animal, actor: AuthenticatedUser) {
     const name = animal.getName();
-    const [primaryPhotos, weights, withdrawal, nameDuplicates] =
+    const [primaryPhotos, weights, weighings, withdrawal, nameDuplicates] =
       await Promise.all([
         this.photoUrls.primaryPhotos([animal.getId()]),
         this.weighingRepository.findSummary(animal.getId()),
+        this.weighingRepository.findByAnimal(animal.getId()),
         this.health.withdrawal(animal),
         name
           ? this.animalRepository.findNameMatches({
@@ -343,6 +348,8 @@ export class AnimalController {
       withdrawal,
       showPrice: canSeePrice(actor),
       nameDuplicates,
+      age: animalAge(animal),
+      growth: animalGrowth(animal, weighings),
     });
   }
 }

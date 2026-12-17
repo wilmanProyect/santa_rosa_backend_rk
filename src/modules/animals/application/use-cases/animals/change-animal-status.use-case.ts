@@ -88,7 +88,12 @@ export class ChangeAnimalStatusUseCase {
     }
 
     animal.changeStatus(
-      { status: dto.status, date: dto.date ?? null, reason },
+      {
+        status: dto.status,
+        date: dto.date ?? null,
+        reason,
+        deathCause: dto.deathCause ?? null,
+      },
       new Date(),
     );
 

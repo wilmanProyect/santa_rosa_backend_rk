@@ -12,6 +12,7 @@ import { sqlIn } from '@shared/infrastructure/persistence/sql-in';
 import { numericTransformer } from '@shared/infrastructure/persistence/numeric.transformer';
 import {
   AnimalStatus,
+  DeathCause,
   EntryOrigin,
   GeneticCategory,
   Sex,
@@ -62,6 +63,12 @@ const BORN_ON_FARM = `'${EntryOrigin.BORN_ON_FARM}'`;
 @Check('CHK_animals_sex', sqlIn('sex', Sex))
 @Check('CHK_animals_status', sqlIn('status', AnimalStatus))
 @Check('CHK_animals_entry_origin', sqlIn('entry_origin', EntryOrigin))
+@Check('CHK_animals_death_cause', sqlIn('death_cause', DeathCause))
+// La causa de muerte solo existe en los animales muertos.
+@Check(
+  'CHK_animals_death_cause_status',
+  `"death_cause" IS NULL OR "status" = '${AnimalStatus.DEAD}'`,
+)
 @Check(
   'CHK_animals_genetic_category',
   sqlIn('genetic_category', GeneticCategory),
@@ -283,6 +290,9 @@ export class AnimalOrmEntity extends AuditableOrmEntity {
     nullable: true,
   })
   statusReason: string | null;
+
+  @Column({ name: 'death_cause', type: 'varchar', length: 30, nullable: true })
+  deathCause: DeathCause | null;
 
   @Column({ type: 'varchar', length: 1000, nullable: true })
   notes: string | null;

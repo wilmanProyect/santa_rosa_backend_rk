@@ -5,6 +5,7 @@ import { StoredFile } from '@shared/domain/stored-file';
 import { toDateOnly } from '@shared/domain/date-only';
 import {
   AnimalStatus,
+  DeathCause,
   EntryOrigin,
   GeneticCategory,
   Sex,
@@ -77,6 +78,8 @@ export interface AnimalProps extends AnimalData {
   statusDate: string | null;
   /** Detalle del estado (causa de muerte, comprador, etc.). */
   statusReason: string | null;
+  /** Causa de muerte (solo si status es DEAD; nula en datos anteriores). */
+  deathCause: DeathCause | null;
 
   certificateFile: StoredFile | null;
   audit: AuditInfo;
@@ -144,6 +147,7 @@ export class Animal {
       status: AnimalStatus.ALIVE,
       statusDate: null,
       statusReason: null,
+      deathCause: null,
       certificateFile: null,
       audit: newAuditInfo(createdBy),
     });
@@ -256,6 +260,10 @@ export class Animal {
     return this.props.statusReason;
   }
 
+  public getDeathCause(): DeathCause | null {
+    return this.props.deathCause;
+  }
+
   public getNotes(): string | null {
     return this.props.notes;
   }
@@ -348,6 +356,7 @@ export class Animal {
       status: AnimalStatus;
       date: string | null;
       reason: string | null;
+      deathCause?: DeathCause | null;
     },
     now: Date,
   ): void {
@@ -363,6 +372,7 @@ export class Animal {
       status: AnimalStatus;
       date: string | null;
       reason: string | null;
+      deathCause?: DeathCause | null;
     },
     now: Date,
   ): void {
@@ -374,6 +384,7 @@ export class Animal {
       status: AnimalStatus;
       date: string | null;
       reason: string | null;
+      deathCause?: DeathCause | null;
     },
     now: Date,
     options: { requireDate: boolean },
@@ -383,6 +394,13 @@ export class Animal {
         'Los animales externos no forman parte del inventario: no tienen estado',
       );
     }
+    const deathCause = params.deathCause ?? null;
+    if (deathCause && params.status !== AnimalStatus.DEAD) {
+      throw new DomainError(
+        'La causa de muerte solo se indica cuando el animal murió',
+      );
+    }
+    this.props.deathCause = deathCause;
     if (params.status === AnimalStatus.ALIVE) {
       this.props.statusDate = null;
       this.props.statusReason = null;

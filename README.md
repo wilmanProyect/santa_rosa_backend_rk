@@ -7,6 +7,7 @@ API del sistema Santa Rosa: autenticación, usuarios, roles y permisos, áreas, 
 El frontend (`santa_rosa_front_rk`) es un proyecto aparte que corre en su propio contenedor y consume esta API por HTTP.
 
 Para publicarlo en un servidor, ver [docs/DEPLOY.md](docs/DEPLOY.md).
+Como referencia futura, el [plan de implementación del módulo de contabilidad](docs/PLAN_IMPLEMENTACION_CONTABILIDAD.md) define etapas, responsabilidades de datos y perfiles de acceso; no implica que su desarrollo haya comenzado.
 
 ## Configuración
 

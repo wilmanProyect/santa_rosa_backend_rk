@@ -98,10 +98,13 @@ export class ChangeAnimalStatusUseCase {
     );
 
     animal.markUpdatedBy(actor.id);
-    // Si es una hembra que muere con una monta abierta, la monta se cierra
-    // como "madre muerta" en la misma transacción (y se reabre si se corrige).
+    // En la misma transacción: si es una hembra que muere con una monta
+    // abierta, la monta se cierra como "madre muerta"; y si sale de la
+    // cabaña, se cierra su movimiento (ubicación y lote). Ambos se revierten
+    // si se anula la salida.
     await this.animalRepository.save(animal, undefined, {
       syncDamDeath: { actorId: actor.id },
+      syncPlacement: { actorId: actor.id },
     });
     return { animal, warnings };
   }

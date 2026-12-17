@@ -128,6 +128,16 @@ export interface UpcomingBirthRow {
   fetusCount: number | null;
 }
 
+/** Animales que entraron juntos a una cuarentena (misma ubicación o lote y fecha). */
+export interface QuarantineCohortRow {
+  placeType: 'LOCATION' | 'ANIMAL_GROUP';
+  placeId: string;
+  placeName: string;
+  enteredOn: string;
+  /** Arete o nombre de cada animal. */
+  animals: string[];
+}
+
 export interface JustificationRow {
   id: string;
   animalId: string;
@@ -167,6 +177,14 @@ export interface IControlsRepository {
   upcomingBirths(from: string, to: string): Promise<UpcomingBirthRow[]>;
   /** Animales vivos de la cabaña (los que entran en la vacunación general). */
   countHerd(): Promise<number>;
+  /**
+   * Animales que siguen en una ubicación o lote de cuarentena y entraron entre
+   * esas fechas, agrupados por lugar y fecha de ingreso.
+   */
+  quarantineCohorts(
+    enteredFrom: string,
+    enteredTo: string,
+  ): Promise<QuarantineCohortRow[]>;
 }
 
 export const CONTROLS_REPOSITORY = Symbol('IControlsRepository');

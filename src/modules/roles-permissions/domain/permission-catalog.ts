@@ -42,6 +42,10 @@ export const PERMISSIONS = {
 
   WEIGHINGS_WRITE: 'weighings:write',
 
+  LOCATIONS_MANAGE: 'locations:manage',
+  ANIMAL_GROUPS_MANAGE: 'animal-groups:manage',
+  ANIMALS_MOVE: 'animals:move',
+
   HEALTH_READ: 'health:read',
   HEALTH_WRITE: 'health:write',
   HEALTH_OVERRIDE_WITHDRAWAL: 'health:override-withdrawal',
@@ -304,6 +308,24 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     module: 'Exportación',
     description:
       'Exportar a Excel los animales, el registro sanitario, las montas y los partos (cada sección exige además su permiso de lectura)',
+  },
+
+  {
+    code: PERMISSIONS.LOCATIONS_MANAGE,
+    module: 'Ubicaciones y lotes',
+    description:
+      'Crear, editar, desactivar y eliminar ubicaciones (corrales, potreros)',
+  },
+  {
+    code: PERMISSIONS.ANIMAL_GROUPS_MANAGE,
+    module: 'Ubicaciones y lotes',
+    description: 'Crear, editar, cerrar y eliminar lotes de manejo',
+  },
+  {
+    code: PERMISSIONS.ANIMALS_MOVE,
+    module: 'Ubicaciones y lotes',
+    description:
+      'Mover animales entre ubicaciones y lotes, y deshacer un movimiento',
   },
 
   {

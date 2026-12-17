@@ -133,6 +133,8 @@ export class XlsxExportBuilder {
             labels: DEATH_CAUSE_LABEL,
             width: 22,
           },
+          { header: 'Ubicación actual', key: 'location_name', width: 18 },
+          { header: 'Lote actual', key: 'group_name', width: 18 },
           {
             header: 'Peso al nacer (kg)',
             key: 'birth_weight_kg',

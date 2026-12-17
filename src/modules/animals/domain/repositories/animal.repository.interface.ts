@@ -1,4 +1,5 @@
 import { Paginated, PaginationParams } from '@shared/domain/paginated';
+import type { CurrentPlacement } from '@modules/herd-management/domain/repositories/herd.repository.interface';
 import { Animal } from '../models/animal.model';
 import { GeneticCategoryChange } from '../models/genetic-category-change';
 import {
@@ -23,6 +24,12 @@ export interface AnimalFilters {
   parentId?: string;
   /** true: solo los casos especiales (arete o ABSID repetido). */
   identifierException?: boolean;
+  /** Animales que hoy están en esta ubicación. */
+  locationId?: string;
+  /** Animales que hoy están en este lote. */
+  groupId?: string;
+  /** true: sin ubicación ni lote; false: con alguno de los dos. */
+  unplaced?: boolean;
 }
 
 /** Otro animal que ya usa el arete o el registro ABSID indicado. */
@@ -70,6 +77,11 @@ export interface SaveAnimalOptions {
    * reabre si dejó de estarlo. Se usa en cada cambio de estado del inventario.
    */
   syncDamDeath?: { actorId: string };
+  /**
+   * Cierra el movimiento abierto (ubicación y lote) si el animal salió de la
+   * cabaña, corrige su fecha de cierre o lo reabre si se anuló la salida.
+   */
+  syncPlacement?: { actorId: string };
 }
 
 export interface IAnimalRepository {
@@ -123,6 +135,8 @@ export interface IAnimalRepository {
     name: string;
     excludeId?: string;
   }): Promise<NameMatch[]>;
+  /** Ubicación y lote actuales (los animales sin ninguno no aparecen). */
+  findPlacements(ids: string[]): Promise<Map<string, CurrentPlacement>>;
   /** true si `candidateId` es cría, nieto, etc. de `ancestorId`. */
   isDescendant(ancestorId: string, candidateId: string): Promise<boolean>;
 }

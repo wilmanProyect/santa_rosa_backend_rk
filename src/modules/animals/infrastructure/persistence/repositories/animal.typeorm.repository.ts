@@ -22,6 +22,11 @@ import { GeneticCategoryChangeOrmEntity } from '../entities/genetic-category-cha
 import { GeneticCategoryChangeMapper } from '../mappers/genetic-category-change.mapper';
 import { Species } from '../../../domain/enums/animal.enums';
 import { syncDamDeath } from '@modules/reproduction/infrastructure/persistence/dam-death.sync';
+import {
+  findCurrentPlacements,
+  syncPlacementWithStatus,
+} from '@modules/herd-management/infrastructure/persistence/animal-placement';
+import type { CurrentPlacement } from '@modules/herd-management/domain/repositories/herd.repository.interface';
 
 @Injectable()
 export class AnimalTypeormRepository implements IAnimalRepository {
@@ -72,6 +77,24 @@ export class AnimalTypeormRepository implements IAnimalRepository {
         identifierException: filters.identifierException,
       });
     }
+    const OPEN_MOVEMENT = `SELECT 1 FROM animal_movements m
+      WHERE m.animal_id = animal.id AND m.left_on IS NULL AND m.deleted_at IS NULL`;
+    if (filters.locationId) {
+      query.andWhere(
+        `EXISTS (${OPEN_MOVEMENT} AND m.location_id = :locationId)`,
+        { locationId: filters.locationId },
+      );
+    }
+    if (filters.groupId) {
+      query.andWhere(`EXISTS (${OPEN_MOVEMENT} AND m.group_id = :groupId)`, {
+        groupId: filters.groupId,
+      });
+    }
+    if (filters.unplaced !== undefined) {
+      query.andWhere(
+        `${filters.unplaced ? 'NOT ' : ''}EXISTS (${OPEN_MOVEMENT})`,
+      );
+    }
     if (filters.parentId) {
       query.andWhere('(dam.id = :parentId OR sire.id = :parentId)', {
         parentId: filters.parentId,
@@ -116,7 +139,8 @@ export class AnimalTypeormRepository implements IAnimalRepository {
   ): Promise<void> {
     const sync = options.syncHistoricalBirth;
     const damDeath = options.syncDamDeath;
-    if (!categoryChange && !sync && !damDeath) {
+    const placement = options.syncPlacement;
+    if (!categoryChange && !sync && !damDeath && !placement) {
       await this.repository.save(AnimalMapper.toOrm(animal));
       return;
     }
@@ -130,6 +154,13 @@ export class AnimalTypeormRepository implements IAnimalRepository {
       }
       if (damDeath) {
         await syncDamDeath(manager, animal.getId(), damDeath.actorId);
+      }
+      if (placement) {
+        await syncPlacementWithStatus(
+          manager,
+          animal.getId(),
+          placement.actorId,
+        );
       }
     });
   }
@@ -250,6 +281,10 @@ export class AnimalTypeormRepository implements IAnimalRepository {
         LIMIT 20`,
       [params.species, name, params.excludeId ?? null],
     );
+  }
+
+  findPlacements(ids: string[]): Promise<Map<string, CurrentPlacement>> {
+    return findCurrentPlacements(this.repository.manager, ids);
   }
 
   async isDescendant(

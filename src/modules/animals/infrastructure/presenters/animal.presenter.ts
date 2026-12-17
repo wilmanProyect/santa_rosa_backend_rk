@@ -1,3 +1,4 @@
+import type { CurrentPlacement } from '@modules/herd-management/domain/repositories/herd.repository.interface';
 import { Animal } from '../../domain/models/animal.model';
 import { AnimalParent } from '../../domain/models/animal-parent';
 import { BreedPresenter } from './breed.presenter';
@@ -21,6 +22,8 @@ export interface AnimalDetailExtras {
   age?: AgeClassification | null;
   /** Pesos ajustados y ganancias diarias. */
   growth?: GrowthProfile | null;
+  /** Ubicación y lote actuales. */
+  placement?: CurrentPlacement | null;
 }
 
 export class AnimalPresenter {
@@ -29,6 +32,8 @@ export class AnimalPresenter {
     animal: Animal,
     primaryPhoto: PrimaryPhotoSummary | null = null,
     showPrice = false,
+    /** Solo en el listado y la ficha: undefined lo omite de la respuesta. */
+    placement?: CurrentPlacement | null,
   ) {
     return {
       id: animal.getId(),
@@ -50,6 +55,8 @@ export class AnimalPresenter {
       primaryPhoto,
       // Dato reservado: sin el permiso, el campo no aparece en la respuesta.
       ...(showPrice ? { price: animal.getPrice() } : {}),
+      // Ubicación y lote actuales; null: sin ubicar.
+      ...(placement !== undefined ? { placement } : {}),
     };
   }
 
@@ -59,7 +66,12 @@ export class AnimalPresenter {
     const primaryPhoto = extras.primaryPhoto ?? null;
     const file = animal.getCertificateFile();
     return {
-      ...this.toSummary(animal, primaryPhoto, extras.showPrice === true),
+      ...this.toSummary(
+        animal,
+        primaryPhoto,
+        extras.showPrice === true,
+        extras.placement ?? null,
+      ),
       absidCertificateCode: animal.getAbsidCertificateCode(),
       certificateFile: file
         ? {

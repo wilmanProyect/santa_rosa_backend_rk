@@ -16,6 +16,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { AuditModule } from './modules/audit/audit.module';
 import { ExportsModule } from './modules/exports/exports.module';
 import { IndicatorsModule } from './modules/indicators/indicators.module';
+import { HerdManagementModule } from './modules/herd-management/herd-management.module';
 import { buildDataSourceOptions } from './database/database.config';
 
 @Module({
@@ -33,6 +34,7 @@ import { buildDataSourceOptions } from './database/database.config';
     AuditModule,
     ExportsModule,
     IndicatorsModule,
+    HerdManagementModule,
     // Carga de variables de entorno globalmente
     ConfigModule.forRoot({
       isGlobal: true,

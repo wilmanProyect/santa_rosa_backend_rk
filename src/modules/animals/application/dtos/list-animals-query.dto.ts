@@ -81,4 +81,27 @@ export class ListAnimalsQueryDto extends PaginationQueryDto {
   @IsBoolean()
   @IsOptional()
   identifierException?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Animales que hoy están en esta ubicación (corral)',
+  })
+  @IsUUID()
+  @IsOptional()
+  locationId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Animales que hoy están en este lote de manejo',
+  })
+  @IsUUID()
+  @IsOptional()
+  groupId?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'true: solo animales sin ubicación ni lote (para ubicarlos por primera vez)',
+  })
+  @BooleanQuery()
+  @IsBoolean()
+  @IsOptional()
+  unplaced?: boolean;
 }

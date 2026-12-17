@@ -5,6 +5,8 @@ import { Paginated, PaginationParams } from '@shared/domain/paginated';
 import { AnimalMapper } from '@modules/animals/infrastructure/persistence/mappers/animal.mapper';
 import { AnimalWeighingMapper } from '@modules/animals/infrastructure/persistence/mappers/animal-weighing.mapper';
 import { GeneticCategoryChangeMapper } from '@modules/animals/infrastructure/persistence/mappers/genetic-category-change.mapper';
+import { AnimalStatus } from '@modules/animals/domain/enums/animal.enums';
+import { placeOffspringWithDam } from '@modules/herd-management/infrastructure/persistence/animal-placement';
 import {
   BirthFilters,
   BirthRegistration,
@@ -136,6 +138,18 @@ export class BirthTypeormRepository implements IBirthRepository {
         );
       }
       await manager.save(BirthMapper.toOrm(r.birth));
+      // Las crías vivas quedan en la ubicación (corral) de la madre.
+      await placeOffspringWithDam(
+        manager,
+        r.birth.getDam().id,
+        r.animals
+          .filter((a) => a.getStatus() === AnimalStatus.ALIVE)
+          .map((a) => ({
+            id: a.getId(),
+            birthDate: a.getBirthDate() ?? r.birth.getBirthDate(),
+          })),
+        r.actorId,
+      );
     });
   }
 

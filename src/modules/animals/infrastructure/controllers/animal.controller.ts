@@ -134,12 +134,17 @@ export class AnimalController {
         colorId: query.colorId,
         parentId: query.parentId,
         identifierException: query.identifierException,
+        locationId: query.locationId,
+        groupId: query.groupId,
+        unplaced: query.unplaced,
       },
       { page: query.page, limit: query.limit },
     );
-    const primaryPhotos = await this.photoUrls.primaryPhotos(
-      result.items.map((animal) => animal.getId()),
-    );
+    const ids = result.items.map((animal) => animal.getId());
+    const [primaryPhotos, placements] = await Promise.all([
+      this.photoUrls.primaryPhotos(ids),
+      this.animalRepository.findPlacements(ids),
+    ]);
     const showPrice = canSeePrice(actor);
     return {
       ...result,
@@ -148,6 +153,7 @@ export class AnimalController {
           animal,
           primaryPhotos.get(animal.getId()) ?? null,
           showPrice,
+          placements.get(animal.getId()) ?? null,
         ),
       ),
     };
@@ -328,20 +334,27 @@ export class AnimalController {
   /** Ficha completa, con la miniatura de su foto principal. */
   private async present(animal: Animal, actor: AuthenticatedUser) {
     const name = animal.getName();
-    const [primaryPhotos, weights, weighings, withdrawal, nameDuplicates] =
-      await Promise.all([
-        this.photoUrls.primaryPhotos([animal.getId()]),
-        this.weighingRepository.findSummary(animal.getId()),
-        this.weighingRepository.findByAnimal(animal.getId()),
-        this.health.withdrawal(animal),
-        name
-          ? this.animalRepository.findNameMatches({
-              species: animal.getSpecies(),
-              name,
-              excludeId: animal.getId(),
-            })
-          : Promise.resolve([]),
-      ]);
+    const [
+      primaryPhotos,
+      weights,
+      weighings,
+      withdrawal,
+      nameDuplicates,
+      placements,
+    ] = await Promise.all([
+      this.photoUrls.primaryPhotos([animal.getId()]),
+      this.weighingRepository.findSummary(animal.getId()),
+      this.weighingRepository.findByAnimal(animal.getId()),
+      this.health.withdrawal(animal),
+      name
+        ? this.animalRepository.findNameMatches({
+            species: animal.getSpecies(),
+            name,
+            excludeId: animal.getId(),
+          })
+        : Promise.resolve([]),
+      this.animalRepository.findPlacements([animal.getId()]),
+    ]);
     return AnimalPresenter.toResponse(animal, {
       primaryPhoto: primaryPhotos.get(animal.getId()) ?? null,
       weights,
@@ -350,6 +363,7 @@ export class AnimalController {
       nameDuplicates,
       age: animalAge(animal),
       growth: animalGrowth(animal, weighings),
+      placement: placements.get(animal.getId()) ?? null,
     });
   }
 }

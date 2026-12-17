@@ -12,6 +12,7 @@ import type {
   NewNotification,
   NotificationRow,
   PushSubscriptionRow,
+  QuarantineCohortRow,
   StoredSettings,
   UpcomingBirthRow,
 } from '../domain/notifications.repository.interface';
@@ -90,6 +91,8 @@ class FakeControls implements Partial<IControlsRepository> {
   upcomingBirths = () => Promise.resolve(this.births);
   counts = (type: ControlType) => Promise.resolve(this.byType[type] ?? zero);
   countHerd = () => Promise.resolve(217);
+  cohorts: QuarantineCohortRow[] = [];
+  quarantineCohorts = jest.fn(() => Promise.resolve(this.cohorts));
 }
 
 const user = (id: string, perms: string[]) => ({
@@ -148,6 +151,44 @@ const birth = (id: string, expected: string): UpcomingBirthRow => ({
 });
 
 describe('Revisión diaria', () => {
+  it('avisa una vez de la cuarentena cumplida a quien mueve animales', async () => {
+    const { repo, controls, daily } = setup();
+    controls.cohorts = [
+      {
+        placeType: 'LOCATION',
+        placeId: 'corral-q',
+        placeName: 'Corral cuarentena',
+        enteredOn: '2026-11-03',
+        animals: ['C-1', 'C-2'],
+      },
+    ];
+    const result = await daily.run('2026-11-24', 2);
+    // Ingresos de hace 21 días, con 7 días de margen por si no corrió.
+    expect(controls.quarantineCohorts).toHaveBeenCalledWith(
+      '2026-10-27',
+      '2026-11-03',
+    );
+    expect(result.quarantines).toBe(1);
+    const rows = repo.rows.filter(
+      (r) => r.type === NotificationType.QUARANTINE_DONE,
+    );
+    expect(rows.map((r) => [r.userId, r.title])).toEqual([
+      ['admin', 'Cuarentena cumplida: 2 animales en Corral cuarentena'],
+    ]);
+    expect(rows[0]).toMatchObject({
+      targetType: NotificationTarget.LOCATION,
+      targetId: 'corral-q',
+      dedupKey: 'quarantine:corral-q:2026-11-03',
+    });
+    expect(rows[0].body).toContain('C-1, C-2');
+    expect(rows[0].body).toContain('24/11/2026');
+
+    await daily.run('2026-11-25', 3);
+    expect(
+      repo.rows.filter((r) => r.type === NotificationType.QUARANTINE_DONE),
+    ).toHaveLength(1);
+  });
+
   it('avisa del parto a quien tiene reproduction:read, una vez por etapa', async () => {
     const { repo, controls, daily } = setup();
     controls.births = [birth('s1', '2026-11-29'), birth('s2', '2026-12-10')];

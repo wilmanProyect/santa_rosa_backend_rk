@@ -36,6 +36,7 @@ Salvo los marcados como **Público**, todos los endpoints exigen un access token
 - [Copias de seguridad](#copias-de-seguridad)
 - [Registro de actividad](#registro-de-actividad)
 - [Exportación a Excel](#exportación-a-excel)
+- [Ubicaciones y lotes](#ubicaciones-y-lotes)
 - [Indicadores](#indicadores)
 - [Sistema](#sistema)
 - [Modelos de respuesta](#modelos-de-respuesta)
@@ -171,6 +172,9 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `backups:create` | Sistema | Descargar una copia de seguridad completa (base de datos, fotos y archivos) |
 | `backups:restore` | Sistema | Restaurar una copia de seguridad (reemplaza todos los datos y archivos; antes se guarda un respaldo del estado actual) |
 | `exports:download` | Exportación | Exportar a Excel los animales, el registro sanitario, las montas y los partos (cada sección exige además su permiso de lectura) |
+| `locations:manage` | Ubicaciones y lotes | Crear, editar, desactivar y eliminar ubicaciones (corrales, potreros) |
+| `animal-groups:manage` | Ubicaciones y lotes | Crear, editar, cerrar y eliminar lotes de manejo |
+| `animals:move` | Ubicaciones y lotes | Mover animales entre ubicaciones y lotes, y deshacer un movimiento |
 | `indicators:read` | Indicadores | Ver el tablero de indicadores: rebaño, evolución del inventario, crecimiento y mortalidad (los costos sanitarios exigen además `health:read`) |
 | `notifications:settings` | Sistema | Configurar los controles (meses entre controles de peso y sanitarios, edad de destete) y la revisión diaria de avisos |
 
@@ -192,6 +196,21 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `GET` | [`/audit/activity`](#get-auditactivity) | `audit:read` |
 | `GET` | [`/audit/entities`](#get-auditentities) | `audit:read` |
 | `GET` | [`/exports/excel`](#get-exportsexcel) | `exports:download` + lectura de cada sección |
+| `GET` | [`/locations`](#get-locations) | `animals:read` |
+| `GET` | [`/locations/:id`](#get-locationsid) | `animals:read` |
+| `POST` | [`/locations`](#post-locations) | `locations:manage` |
+| `PATCH` | [`/locations/:id`](#patch-locationsid) | `locations:manage` |
+| `DELETE` | [`/locations/:id`](#delete-locationsid) | `locations:manage` |
+| `GET` | [`/animal-groups`](#get-animal-groups) | `animals:read` |
+| `GET` | [`/animal-groups/:id`](#get-animal-groupsid) | `animals:read` |
+| `POST` | [`/animal-groups`](#post-animal-groups) | `animal-groups:manage` |
+| `PATCH` | [`/animal-groups/:id`](#patch-animal-groupsid) | `animal-groups:manage` |
+| `POST` | [`/animal-groups/:id/close`](#post-animal-groupsidclose) | `animal-groups:manage` |
+| `POST` | [`/animal-groups/:id/reopen`](#post-animal-groupsidreopen) | `animal-groups:manage` |
+| `DELETE` | [`/animal-groups/:id`](#delete-animal-groupsid) | `animal-groups:manage` |
+| `POST` | [`/movements`](#post-movements) | `animals:move` |
+| `GET` | [`/animals/:animalId/movements`](#get-animalsanimalidmovements) | `animals:read` |
+| `DELETE` | [`/animals/:animalId/movements/current`](#delete-animalsanimalidmovementscurrent) | `animals:move` |
 | `GET` | [`/indicators/herd`](#get-indicatorsherd) | `indicators:read` + `animals:read` |
 | `GET` | [`/indicators/inventory-flow`](#get-indicatorsinventory-flow) | `indicators:read` + `animals:read` |
 | `GET` | [`/indicators/growth`](#get-indicatorsgrowth) | `indicators:read` + `animals:read` |
@@ -897,6 +916,9 @@ Valorización del animal en bolivianos (Bs). Es un dato **reservado**:
 | `breedId`, `colorId` | uuid | |
 | `parentId` | uuid | Crías de ese animal, como madre o como padre. |
 | `identifierException` | `true` \| `false` | `true`: solo los casos especiales (arete o ABSID repetido). |
+| `locationId` | uuid | Animales que **hoy** están en esa [ubicación](#ubicaciones-y-lotes). |
+| `groupId` | uuid | Animales que **hoy** están en ese lote. |
+| `unplaced` | `true` \| `false` | `true`: sin ubicación ni lote (para ubicarlos por primera vez). `false`: con alguno de los dos. |
 | `page`, `limit` | int | Paginación (por defecto 1 y 20, máx. 100). |
 
 **200 OK:** `{ items: AnimalResumen[], total, page, limit }`. Ver [AnimalResumen](#animalresumen).
@@ -982,6 +1004,8 @@ Incluye animales externos y de cualquier estado (vendidos, muertos...), no los e
 ```json
 { "status": "DEAD", "date": "2026-10-20", "deathCause": "PREDATOR", "reason": "Ataque de perros en el potrero 2" }
 ```
+
+**Ubicación y lote.** En la misma transacción, la salida **cierra el movimiento actual** del animal (su [ubicación y lote](#ubicaciones-y-lotes)) en la fecha de salida, con `closedByExit: true`. Si se corrige la fecha, se corrige el cierre; si se anula la salida (vuelve a `ALIVE`), el movimiento se reabre. Una salida con fecha anterior a su ingreso a la ubicación actual responde `400`.
 
 > **Datos históricos.** Los animales importados de la planilla pueden tener una salida sin fecha (`statusDate: null`) o una compra sin fecha de ingreso. La API exige la fecha en cada salida nueva.
 
@@ -1589,7 +1613,8 @@ Responde `201` con `{ check, service }`. El estado de la monta sigue al diagnós
 
 - la madre y el padre de la monta, la fecha de nacimiento, el origen `BORN_ON_FARM` y la raza de la madre (salvo que se indique `breedId`);
 - la `geneticCategory` esperada (ver [reglas](#categoría-esperada-de-la-cría)), con `geneticCategoryConfirmed: false`;
-- un pesaje `BIRTH`, si se indica `birthWeightKg`.
+- un pesaje `BIRTH`, si se indica `birthWeightKg`;
+- la **ubicación de la madre**: si la madre está en un corral, la cría entra a ese corral el día del nacimiento (sin lote). Si la madre no tiene ubicación, la cría tampoco.
 
 ```jsonc
 {
@@ -1867,6 +1892,7 @@ El sistema avisa en la **campana** de la web y, si el usuario lo acepta, con **n
 | `WEIGHING_DUE` | Resumen de **controles de peso**: cada N meses desde el último pesaje (3 por defecto). | `weighings:write` |
 | `HEALTH_DUE` | Resumen de **controles sanitarios**: cada N meses desde el último registro sanitario (3 por defecto). | `health:write` |
 | `GENERAL_VACCINATION` | **Vacunación general** de todos los animales a **30, 7 y 1 días**, y el **día** programado. Solo si hay fecha programada (`generalVaccinationDate`). | `health:write` |
+| `QUARANTINE_DONE` | **Cuarentena cumplida**: animales que llevan **21 días** en una ubicación o un lote con `purpose: QUARANTINE`. Un aviso por grupo (lugar y fecha de ingreso), con los aretes. Lleva a la ubicación (`LOCATION`) o al lote (`ANIMAL_GROUP`). | `animals:move` |
 
 - **Revisión diaria:** a la hora configurada (`runHour`, 06:00 por defecto, hora de la cabaña). Si el servidor estuvo apagado a esa hora, corre apenas vuelve. Un mismo aviso **nunca se repite** al mismo usuario.
 - **Partos:** si un día la revisión no corrió, al siguiente se envía la etapa pendiente (por ejemplo, con 4 días se envía la de 5). Si se corrige la fecha de la monta, se vuelve a avisar con la fecha nueva.
@@ -1903,6 +1929,7 @@ Si un control no se hizo, se **justifica** con un motivo:
       "title": "Parto probable en 5 días",
       "body": "0 — NALA · Preñada (2 fetos) · Macho: 135 — TORO · Fecha probable: 29/11/2026",
       // A qué pantalla lleva. BREEDING_SERVICE: id = monta. CONTROLS: filter = WEANING | WEIGHING | HEALTH.
+      // LOCATION: id = ubicación. ANIMAL_GROUP: id = lote.
       "target": { "type": "BREEDING_SERVICE", "id": "...", "filter": null },
       "createdAt": "2026-11-24T10:05:00.000Z",
       "readAt": null
@@ -2286,7 +2313,7 @@ Descarga un archivo `.xlsx` (`santa-rosa-datos-AAAAMMDD-HHMM.xlsx`, con la hora 
 
 Contenido:
 
-- **Animales:** identificación, raza, sexo, color, categoría genética, registros ABSID, nacimiento, madre y padre (arete y nombre), ingreso, estado, causa de muerte, peso al nacer, al destete y último pesaje, caso especial y observaciones. La columna **Precio (Bs)** solo aparece con `animals:read-price` o `animals:set-price`.
+- **Animales:** identificación, raza, sexo, color, categoría genética, registros ABSID, nacimiento, madre y padre (arete y nombre), ingreso, estado, causa de muerte, ubicación y lote actuales, peso al nacer, al destete y último pesaje, caso especial y observaciones. La columna **Precio (Bs)** solo aparece con `animals:read-price` o `animals:set-price`.
 - **Registro sanitario:** fecha, tipo, animal, producto, lote, dosis, vía, enfermedad, quién lo aplicó, lugar, próxima dosis, retiro, costo y observaciones.
 - **Montas:** fechas, tipo, madre, padre, pajuela, parto esperado, estado, categoría esperada, consanguinidad, último diagnóstico, fecha del parto, aborto, muerte de la madre y observaciones. **Diagnósticos:** uno por fila.
 - **Partos:** fecha, madre, padre, monta, asistencia, histórico, crías y nacidas vivas. **Crías:** una por fila, con sexo, si nació viva, peso y el animal registrado.
@@ -2299,6 +2326,189 @@ Cada descarga queda en el [registro de actividad](#registro-de-actividad) como e
 | --- | --- |
 | `400` | `sections` con un valor desconocido, fecha mal escrita o `from` posterior a `to`. |
 | `403` | Sin `exports:download`, o se pidió una sección sin su permiso de lectura. |
+
+---
+
+## Ubicaciones y lotes
+
+Dónde está cada animal y con qué grupo se trabaja.
+
+- **Ubicación:** una instalación (corral, potrero, galpón), con capacidad y uso opcionales.
+- **Lote de manejo:** un grupo con nombre y propósito (servicio, recría, venta...), que se abre y se cierra. Es independiente de la ubicación: un lote puede estar en un corral o repartido en varios.
+- **Movimiento:** cada animal tiene un historial; en cada movimiento figura su ubicación, su lote o ambos, desde `enteredOn` hasta `leftOn`. El movimiento abierto (`leftOn: null`) es su situación actual, y hay **uno como máximo por animal**. La ubicación actual **no se edita**: se registra un movimiento con [`POST /movements`](#post-movements).
+
+Lo actualizan solos:
+
+| Hecho | Efecto en el movimiento |
+| --- | --- |
+| [Salida del animal](#patch-animalsidstatus) (muerte, venta...) | Se cierra en la fecha de salida (`closedByExit: true`). Si se anula la salida, se reabre. |
+| [Parto](#post-breedingservicesidbirth) | Cada cría viva entra al corral de la madre el día del nacimiento. |
+| 21 días en una ubicación o lote de cuarentena | [Aviso](#notificaciones-y-controles) `QUARANTINE_DONE`. |
+
+Los animales existentes empiezan **sin ubicación**. Para ubicarlos la primera vez, use `GET /animals?unplaced=true&status=ALIVE` y muévalos por grupos.
+
+### Ubicación
+
+```jsonc
+{
+  "id": "...",
+  "name": "Corral 3",                   // único, sin distinguir mayúsculas
+  "type": "CORRAL",                     // CORRAL | PADDOCK | SHED | OTHER
+  "purpose": "QUARANTINE",              // ver Valores fijos; GENERAL por defecto
+  "capacity": 40,                       // null: sin límite definido
+  "description": null,
+  "isActive": true,                     // false: no admite animales nuevos
+  "occupancy": {                        // animales vivos que están hoy en ella
+    "animals": 32, "males": 2, "females": 30,
+    "rate": 80                          // % de la capacidad; null sin capacidad
+  },
+  "createdAt": "...", "createdBy": "...", "updatedAt": "...", "updatedBy": "..."
+}
+```
+
+### `GET /locations`
+
+**Permiso:** `animals:read`. Todas las ubicaciones, por nombre, con su ocupación.
+
+| Query | Tipo | Descripción |
+| --- | --- | --- |
+| `isActive` | `true` \| `false` | Solo activas o inactivas |
+| `purpose` | enum | Por uso (ver [Valores fijos](#valores-fijos)) |
+
+### `GET /locations/:id`
+
+**Permiso:** `animals:read`. La [ubicación](#ubicación) más `animals`: los animales que están hoy en ella (sirve para "seleccionar corral" en la jornada de pesaje o la aplicación sanitaria masiva).
+
+```jsonc
+"animals": [
+  {
+    "id": "...", "earTag": "CSR-216", "name": null, "species": "SHEEP", "sex": "FEMALE", "birthDate": "2026-01-01",
+    "location": { "id": "...", "name": "Corral 3" },
+    "group": { "id": "...", "name": "Destetados 2026" },  // null
+    "since": "2026-12-01"
+  }
+]
+```
+
+### `POST /locations`
+
+**Permiso:** `locations:manage`. Cuerpo: `name` (obligatorio, máx. 100), `type` (por defecto `CORRAL`), `purpose` (por defecto `GENERAL`), `capacity` (entero ≥ 1 o `null`), `description` (máx. 255). **201:** la [ubicación](#ubicación). `409` si el nombre ya existe.
+
+### `PATCH /locations/:id`
+
+**Permiso:** `locations:manage`. Los mismos campos, todos opcionales, más `isActive`. Desactivar (`isActive: false`) exige que esté **vacía** (`409` con la cantidad de animales). **200:** como `GET /locations/:id`.
+
+### `DELETE /locations/:id`
+
+**Permiso:** `locations:manage`. Solo si **nunca** tuvo animales (`204`). Con historial responde `409`: desactívela.
+
+### Lote
+
+```jsonc
+{
+  "id": "...",
+  "name": "Destetados 2026",            // único entre los lotes abiertos
+  "purpose": "REARING",
+  "description": null,
+  "openedOn": "2026-12-01",
+  "closedOn": null,
+  "status": "OPEN",                     // OPEN | CLOSED
+  "occupancy": { "animals": 18, "males": 9, "females": 9 },
+  "createdAt": "...", "createdBy": "...", "updatedAt": "...", "updatedBy": "..."
+}
+```
+
+### `GET /animal-groups`
+
+**Permiso:** `animals:read`. Primero los abiertos, por nombre. Query: `status` (`OPEN` \| `CLOSED`), `purpose`.
+
+### `GET /animal-groups/:id`
+
+**Permiso:** `animals:read`. El [lote](#lote) más `animals` (mismo formato que en [`GET /locations/:id`](#get-locationsid)).
+
+### `POST /animal-groups`
+
+**Permiso:** `animal-groups:manage`. Cuerpo: `name` y `purpose` (obligatorios), `description`, `openedOn` (por defecto hoy; no futura). `409` si ya hay un lote abierto con ese nombre.
+
+### `PATCH /animal-groups/:id`
+
+**Permiso:** `animal-groups:manage`. `name`, `purpose`, `description`, `openedOn`. La apertura no puede quedar después del primer ingreso de un animal al lote (`400`).
+
+### `POST /animal-groups/:id/close`
+
+**Permiso:** `animal-groups:manage`. Cuerpo opcional `{ "date": "YYYY-MM-DD" }` (por defecto hoy). El lote debe estar **vacío**: si tiene animales responde `409`; sáquelos antes con `POST /movements` y `groupId: null`. La fecha no puede ser anterior a la apertura ni a la última salida de un animal del lote (`400`).
+
+### `POST /animal-groups/:id/reopen`
+
+**Permiso:** `animal-groups:manage`. Reabre un lote cerrado. `409` si ya hay otro abierto con el mismo nombre.
+
+### `DELETE /animal-groups/:id`
+
+**Permiso:** `animal-groups:manage`. Solo si **nunca** tuvo animales (`204`); si no, `409`: ciérrelo.
+
+### `POST /movements`
+
+**Permiso:** `animals:move`. Mueve animales en **una sola operación**: se registran todos o ninguno.
+
+| Campo | Tipo | Descripción |
+| --- | --- | --- |
+| `animalIds` | uuid[] | Una selección (1 a 1000). |
+| `fromLocationId` | uuid | O todos los que hoy están en esa ubicación. |
+| `fromGroupId` | uuid | O todos los que hoy están en ese lote. |
+| `locationId` | uuid \| `null` | Ubicación de destino. `null`: sacarlos de su ubicación. **Omitido: no cambia.** |
+| `groupId` | uuid \| `null` | Lote de destino. `null`: sacarlos del lote. **Omitido: no cambia.** |
+| `date` | `YYYY-MM-DD` | Por defecto hoy. No futura, ni anterior al nacimiento o al ingreso a su ubicación actual. |
+| `reason` | string | Opcional, máx. 255 (por ejemplo, "Destete"). |
+
+Indique **un solo** origen (`animalIds`, `fromLocationId` o `fromGroupId`) y al menos un destino (`locationId` o `groupId`).
+
+```jsonc
+// Pasar todo el lote "Destetados" al corral 5, sin cambiar el lote:
+{ "fromGroupId": "...", "locationId": "<corral 5>", "reason": "Rotación" }
+// Sacar a dos animales del lote (siguen en su corral):
+{ "animalIds": ["...", "..."], "groupId": null }
+```
+
+**201:**
+
+```jsonc
+{
+  "moved": 18,         // con un movimiento nuevo o corregido
+  "unchanged": 2,      // ya estaban en el destino
+  "warnings": ["Corral 5 queda con 45 animales y su capacidad es de 40"]  // no impiden el movimiento
+}
+```
+
+- **Mismo día:** si el animal ingresó a su situación actual ese mismo día, se **corrige** ese movimiento en lugar de agregar uno de cero días.
+- Sin ubicación ni lote de destino (los dos quedan en `null`), solo se cierra el movimiento actual.
+
+| Código | Causa |
+| --- | --- |
+| `400` | Varios orígenes o ninguno, sin destino, fecha inválida, animal externo o que ya salió de la cabaña, ubicación desactivada, lote cerrado o fecha anterior a su apertura. El mensaje lista hasta 10 animales con problema. |
+| `404` | Algún animal, ubicación o lote no existe. |
+
+### `GET /animals/:animalId/movements`
+
+**Permiso:** `animals:read`. Historial del animal, del más reciente al más antiguo:
+
+```jsonc
+[
+  {
+    "id": "...",
+    "location": { "id": "...", "name": "Corral 5" },  // null
+    "group": { "id": "...", "name": "Destetados 2026" }, // null
+    "enteredOn": "2026-12-10",
+    "leftOn": null,             // null: es su situación actual
+    "closedByExit": false,      // true: lo cerró la salida del animal (muerte, venta...)
+    "reason": "Rotación",
+    "createdAt": "...", "createdBy": "..."
+  }
+]
+```
+
+### `DELETE /animals/:animalId/movements/current`
+
+**Permiso:** `animals:move`. Deshace el movimiento actual (registrado por error): lo borra y reabre el anterior si se había cerrado ese mismo día. **200:** el historial actualizado. `409` si el animal no tiene un movimiento abierto.
 
 ---
 
@@ -2656,7 +2866,13 @@ Se usa en los listados.
     "thumbnailUrl": "http://localhost:3900/santa-rosa/animals/...?X-Amz-Signature=...",
     "urlsExpireAt": "2026-10-24T12:45:00.000Z"
   },
-  "price": 2500                                        // solo con animals:read-price o animals:set-price; null si no tiene
+  "price": 2500,                                       // solo con animals:read-price o animals:set-price; null si no tiene
+  // Ubicación y lote actuales (solo en GET /animals y en la ficha). null: sin ubicar.
+  "placement": {
+    "location": { "id": "...", "name": "Corral 3" },   // null: sin ubicación
+    "group": { "id": "...", "name": "Destetados 2026" }, // null: sin lote
+    "since": "2026-12-01"                              // desde cuándo está así
+  }
 }
 ```
 
@@ -2995,3 +3211,6 @@ AnimalResumen más estos campos:
 | `ERUPTING` / `MILK_TEETH` / `TWO_TEETH` / `FOUR_TEETH` / `SIX_TO_FULL_MOUTH` / `FULL_MOUTH_WORN` | `expectedDentition` | Sin dientes o brotando / Dientes de leche / 2 dientes / 4 dientes / 6 dientes a boca llena / Boca llena o rasamiento |
 | `EXACT` / `INTERPOLATED` / `PROJECTED` | `method` (peso ajustado) | Pesado a esa edad / Interpolado entre dos pesajes / Proyectado desde el peso al nacer |
 | `SINGLE` / `TWIN` / `TRIPLE_OR_MORE` / `UNKNOWN` | `birthType` (indicadores) | Parto simple / Mellizos / Trillizos o más / Sin parto registrado |
+| `CORRAL` / `PADDOCK` / `SHED` / `OTHER` | `type` (ubicación) | Corral / Potrero / Galpón / Otro |
+| `GENERAL` / `BREEDING` / `MATERNITY` / `REARING` / `FATTENING` / `SALE` / `QUARANTINE` / `INFIRMARY` | `purpose` (ubicación y lote) | General / Servicio (monta) / Parición / Recría / Engorde / Venta / Cuarentena / Enfermería |
+| `OPEN` / `CLOSED` | `status` (lote) | Abierto (en uso) / Cerrado |

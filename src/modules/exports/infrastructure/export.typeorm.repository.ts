@@ -49,6 +49,7 @@ export class ExportTypeormRepository {
               a.birth_date::text, ${label('d')} AS dam, ${label('s')} AS sire,
               a.entry_origin, a.entry_date::text, a.source_farm,
               a.status, a.status_date::text, a.status_reason, a.death_cause,
+              pl.location_name, pl.group_name,
               bw.weight_kg AS birth_weight_kg,
               ww.weighed_at::text AS weaning_date, ww.weight_kg AS weaning_weight_kg,
               lw.weighed_at::text AS last_weighed_at, lw.weight_kg AS last_weight_kg,
@@ -70,6 +71,13 @@ export class ExportTypeormRepository {
            SELECT w.weighed_at, w.weight_kg FROM animal_weighings w
             WHERE w.animal_id = a.id AND w.deleted_at IS NULL
             ORDER BY w.weighed_at DESC, w.created_at DESC LIMIT 1) lw ON true
+         LEFT JOIN LATERAL (
+           SELECT l.name AS location_name, g.name AS group_name
+             FROM animal_movements m
+             LEFT JOIN locations l ON l.id = m.location_id
+             LEFT JOIN animal_groups g ON g.id = m.group_id
+            WHERE m.animal_id = a.id AND m.left_on IS NULL AND m.deleted_at IS NULL
+            LIMIT 1) pl ON true
          ${where.sql()}
         ORDER BY a.is_external, a.species, a.ear_tag NULLS LAST, a.name NULLS LAST`,
       where.params,

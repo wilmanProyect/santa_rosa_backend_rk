@@ -22,6 +22,8 @@ export enum NotificationType {
   HEALTH_DUE = 'HEALTH_DUE',
   /** Vacunación general programada a 30, 7, 1 o 0 días. */
   GENERAL_VACCINATION = 'GENERAL_VACCINATION',
+  /** Animales que cumplieron la cuarentena (ubicación o lote de cuarentena). */
+  QUARANTINE_DONE = 'QUARANTINE_DONE',
 }
 
 /** A qué pantalla lleva la notificación (el frontend arma la ruta). */
@@ -30,6 +32,10 @@ export enum NotificationTarget {
   BREEDING_SERVICE = 'BREEDING_SERVICE',
   /** target_id = null; la pantalla de controles filtrada por el tipo. */
   CONTROLS = 'CONTROLS',
+  /** target_id = id de la ubicación (corral). */
+  LOCATION = 'LOCATION',
+  /** target_id = id del lote de manejo. */
+  ANIMAL_GROUP = 'ANIMAL_GROUP',
 }
 
 /** Días antes del parto probable en que se avisa (0 = el día del parto). */
@@ -49,6 +55,7 @@ export const NOTIFICATION_PERMISSION: Record<NotificationType, PermissionCode> =
     [NotificationType.WEIGHING_DUE]: PERMISSIONS.WEIGHINGS_WRITE,
     [NotificationType.HEALTH_DUE]: PERMISSIONS.HEALTH_WRITE,
     [NotificationType.GENERAL_VACCINATION]: PERMISSIONS.HEALTH_WRITE,
+    [NotificationType.QUARANTINE_DONE]: PERMISSIONS.ANIMALS_MOVE,
   };
 
 /** Permiso para ver y justificar cada tipo de control. */

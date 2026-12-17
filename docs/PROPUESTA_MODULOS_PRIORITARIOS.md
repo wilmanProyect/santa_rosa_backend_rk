@@ -77,7 +77,7 @@ La base técnica está madura: arquitectura por capas (dominio, aplicación, inf
 
 **Dependencias:** ninguna.
 
-### 4.2 Lotes y ubicaciones (prioridad 2)
+### 4.2 Lotes y ubicaciones (prioridad 2) — implementado
 
 **Problema.** El trabajo diario se organiza por grupos ("los corderos destetados del potrero 3", "las hembras en servicio"), pero el sistema solo conoce animales sueltos.
 
@@ -269,3 +269,22 @@ Cada fase se entrega completa: migración con auditoría, permisos en el catálo
 - Documentado en `docs/API.md` (sección Indicadores) y `docs/FRONTEND.md` (sección 21).
 
 Pendiente de la fase 1: exportar los indicadores a Excel, y ajustar el peso al destete por tipo de parto y edad de la madre (queda para el módulo 5).
+
+### Fase 2 — implementada (17/12/2026)
+
+- **Módulo `herd-management`:**
+  - **Tablas:** `locations` (corrales, potreros, galpones, con capacidad y uso), `animal_groups` (lotes con apertura y cierre) y `animal_movements` (historial; un movimiento abierto por animal). Las tres están auditadas.
+  - **Endpoints:** `/locations`, `/animal-groups`, `POST /movements` (masivo, todo o nada), `GET /animals/:id/movements` y `DELETE /animals/:id/movements/current`.
+  - **Permisos:** `locations:manage`, `animal-groups:manage`, `animals:move`.
+- **Integraciones:**
+  - la salida del animal cierra su movimiento (y lo reabre si se anula);
+  - las crías nacen en el corral de la madre;
+  - el listado de animales filtra por `locationId`, `groupId` y `unplaced`, y trae `placement`;
+  - la ficha muestra la ubicación;
+  - la exportación a Excel agrega "Ubicación actual" y "Lote actual";
+  - aviso `QUARANTINE_DONE` a los 21 días en una ubicación o un lote de cuarentena.
+- **Decisiones tomadas:**
+  - la cuarentena dura **21 días** (constante `QUARANTINE_DAYS`; confirmar con el veterinario);
+  - las crías heredan el corral de la madre, no su lote;
+  - la jornada de pesaje y la aplicación masiva no cambian en la API: el frontend carga los animales del corral o del lote.
+- Migración `HerdManagement`. Documentado en `docs/API.md` (Ubicaciones y lotes) y `docs/FRONTEND.md` (sección 22).

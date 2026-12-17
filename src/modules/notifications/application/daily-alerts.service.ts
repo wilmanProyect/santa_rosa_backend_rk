@@ -28,12 +28,23 @@ import type {
   IControlsRepository,
   INotificationsRepository,
 } from '../domain/notifications.repository.interface';
+import {
+  QUARANTINE_DAYS,
+  quarantineEndsOn,
+} from '@modules/herd-management/domain/movement-rules';
 import { NotificationDispatcher } from './notification-dispatcher.service';
 import { formatDate } from './farm-clock';
 
 /** Las leídas se borran a los 90 días; todas, a los 180. */
 const PURGE_READ_DAYS = 90;
 const PURGE_ANY_DAYS = 180;
+/**
+ * Se avisa de las cuarentenas cumplidas en los últimos días (no solo hoy), por
+ * si la revisión no corrió algún día. Cada grupo se avisa una sola vez.
+ */
+const QUARANTINE_LOOKBACK_DAYS = 7;
+/** Animales que se nombran en el aviso; el resto se resume. */
+const QUARANTINE_LISTED = 10;
 /** Día del recordatorio semanal de lo atrasado (1 = lunes). */
 const WEEKLY_DIGEST_WEEKDAY = 1;
 
@@ -47,6 +58,8 @@ export interface DailyRunResult {
     notified: boolean;
   } | null;
   controls: Record<ControlType, ControlCounts & { notified: boolean }>;
+  /** Grupos de animales que cumplieron la cuarentena (avisados o ya avisados). */
+  quarantines: number;
   created: number;
   purged: number;
 }
@@ -164,6 +177,29 @@ export class DailyAlertsService {
       controls[type] = { ...counts, notified };
     }
 
+    // 4. Cuarentenas cumplidas: un aviso por grupo (lugar y fecha de ingreso).
+    const enteredTo = addDays(today, -QUARANTINE_DAYS);
+    const cohorts = await this.controls.quarantineCohorts(
+      addDays(enteredTo, -QUARANTINE_LOOKBACK_DAYS),
+      enteredTo,
+    );
+    created += (
+      await this.dispatcher.publish(
+        NotificationType.QUARANTINE_DONE,
+        cohorts.map((c) => ({
+          title: `Cuarentena cumplida: ${c.animals.length} ${c.animals.length === 1 ? 'animal' : 'animales'} en ${c.placeName}`,
+          body: quarantineBody(c.animals, c.enteredOn),
+          targetType:
+            c.placeType === 'LOCATION'
+              ? NotificationTarget.LOCATION
+              : NotificationTarget.ANIMAL_GROUP,
+          targetId: c.placeId,
+          targetFilter: null,
+          dedupKey: `quarantine:${c.placeId}:${c.enteredOn}`,
+        })),
+      )
+    ).length;
+
     const purged = await this.repository.purge(PURGE_READ_DAYS, PURGE_ANY_DAYS);
     this.logger.log(
       `Revisión del ${today}: ${birthItems.length} avisos de parto, ${created} notificaciones nuevas, ${purged} viejas borradas`,
@@ -173,6 +209,7 @@ export class DailyAlertsService {
       births: birthItems.length,
       generalVaccination,
       controls,
+      quarantines: cohorts.length,
       created,
       purged,
     };
@@ -187,6 +224,16 @@ function birthBody(b: UpcomingBirthRow): string {
         : 'Preñada'
       : 'Sin diagnóstico de preñez';
   return `${describe(b.damEarTag, b.damName)} · ${diagnosis} · Macho: ${describe(b.sireEarTag, b.sireName)} · Fecha probable: ${formatDate(b.expectedBirthDate)}`;
+}
+
+function quarantineBody(animals: string[], enteredOn: string): string {
+  const listed = animals.slice(0, QUARANTINE_LISTED).join(', ');
+  const rest = animals.length - QUARANTINE_LISTED;
+  return [
+    `Ingresaron el ${formatDate(enteredOn)} y cumplieron ${QUARANTINE_DAYS} días el ${formatDate(quarantineEndsOn(enteredOn))}`,
+    `${listed}${rest > 0 ? ` y ${rest} más` : ''}`,
+    'Revise su estado y muévalos a su ubicación definitiva.',
+  ].join(' · ');
 }
 
 function controlTitle(type: ControlType, c: ControlCounts): string {

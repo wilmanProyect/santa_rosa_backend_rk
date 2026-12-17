@@ -19,7 +19,7 @@ Las reglas generales (cliente HTTP, permisos, etiquetas, formato de nulos, monto
 | Fase | Módulo | Backend | Frontend |
 | --- | --- | --- | --- |
 | 1 | Indicadores, edad, crecimiento y causa de muerte | Hecho | Casi completo: falta el **pico de crecimiento** |
-| 2 | Lotes y ubicaciones (corrales) | Pendiente | Esperando backend |
+| 2 | Lotes y ubicaciones (corrales) | Hecho | **Listo para hacer** |
 | 3 | Comercialización de reproductores | Pendiente | Esperando backend |
 | 4 | Inventario de insumos veterinarios | Pendiente | Esperando backend |
 | 5 | Mejora genética y plan sanitario | Pendiente | Esperando backend |
@@ -126,31 +126,37 @@ El backend todavía no tiene el endpoint. Cuando exista, será un botón **Expor
 
 ---
 
-## Fase 2: Lotes y ubicaciones — Esperando backend
+## Fase 2: Lotes y ubicaciones — Listo para hacer
 
-La cabaña separa los animales en **corrales**. Este módulo registra dónde está cada animal y permite trabajar por grupos.
+La cabaña separa los animales en **corrales**. El backend ya registra dónde está cada animal (ubicación), con qué grupo se trabaja (lote de manejo) y el historial de movimientos. La guía completa (tipos, etiquetas, pantallas y el diálogo Mover) está en [FRONTEND.md › sección 22](FRONTEND.md#22-módulo-ubicaciones-y-lotes); los endpoints, en [API.md › Ubicaciones y lotes](API.md#ubicaciones-y-lotes).
 
-**Pantallas nuevas**
+**Tareas**
 
-| Pantalla | Contenido |
-| --- | --- |
-| **Ubicaciones** (corrales) | Lista y formulario: nombre, tipo, capacidad y estado (activa o inactiva). Ocupación: animales actuales frente a la capacidad, con una barra. |
-| **Lotes de manejo** | Grupos con nombre y propósito (servicio, recría, engorde, venta, cuarentena, enfermería), fecha de apertura y de cierre. Detalle del lote con sus animales. |
-| **Mover animales** | Diálogo para mover un lote completo o una selección de animales a otra ubicación o lote, con fecha. |
+1. **Tipos y etiquetas:** los de la sección 22.2 y `LOCATION_TYPE_LABEL`, `HERD_PURPOSE_LABEL`, `GROUP_STATUS_LABEL` (sección 5). Agregar `placement` a `AnimalSummary`, `QUARANTINE_DONE` a `NotificationType` y `LOCATION` y `ANIMAL_GROUP` al destino de las notificaciones.
+2. **Permisos** (`src/shared/config/permissions.ts`): `LOCATIONS_MANAGE`, `ANIMAL_GROUPS_MANAGE`, `ANIMALS_MOVE`. Menú **Ubicaciones y lotes** con `animals:read`.
+3. **Pantallas nuevas:**
+   - Ubicaciones: lista con ocupación y detalle con sus animales;
+   - Lotes: lista abiertos/cerrados y detalle, con cerrar y reabrir;
+   - el **diálogo Mover** (22.4).
+4. **Listado de animales:**
+   - columnas Corral y Lote;
+   - filtros `locationId`, `groupId`, "Sin ubicar" (`unplaced=true`);
+   - acción masiva Mover.
+5. **Ficha del animal:** corral y lote en la cabecera, y la pestaña **Movimientos** con "Deshacer".
+6. **Jornada de pesaje y aplicación sanitaria masiva:** "Cargar corral" y "Cargar lote", con el campo `animals` del detalle de la ubicación o del lote.
+7. **Notificaciones:** `notificationUrl` para `LOCATION` (`/ubicaciones/:id`) y `ANIMAL_GROUP` (`/lotes/:id`).
+8. **Primera carga:** acceso "Ubicar animales", que lista los animales vivos sin ubicar para moverlos por grupos.
 
-**Cambios en pantallas existentes**
+**Criterios de aceptación**
 
-- Listado de animales: filtros por **ubicación** y **lote**, y columna de ubicación actual. Selección múltiple con la acción "Mover".
-- Ficha del animal:
-  - ubicación y lote actuales en la cabecera;
-  - pestaña **Movimientos** con el historial de entradas y salidas de cada ubicación.
-- Jornada de pesaje (`POST /weighings/batch`) y aplicación sanitaria masiva (`POST /health-records/events`): opción **"Seleccionar lote"** que carga sus animales.
-- Registro de parto: las crías quedan en la ubicación de la madre. Hay que mostrarlo, no pedirlo.
-- Compra de animales: sugerencia de **cuarentena**, con aviso cuando se cumpla (nuevo tipo de notificación).
+- La ubicación nunca se edita desde el formulario del animal: siempre con `POST /movements`.
+- En el diálogo Mover, "No cambiar" omite el campo y "Sacar" envía `null`.
+- Los `warnings` del movimiento (capacidad superada) se muestran como aviso: el movimiento ya se guardó.
+- Un `400` del movimiento muestra el mensaje con los animales que fallaron; no se movió ninguno.
+- Cerrar un lote o desactivar una ubicación con animales muestra el `409` y ofrece "Mover todos".
+- El rol Administrador recibe los permisos nuevos solo; a los demás roles hay que asignárselos en Roles y permisos.
 
-**Permisos provisionales:** `locations:manage`, `groups:manage`, `animals:move`. La lectura queda con `animals:read`.
-
-**Esperando a la cabaña:** la lista real de corrales y el uso de cada uno (cuarentena, servicio, recría, enfermería...).
+**Esperando a la cabaña:** la lista real de corrales y su uso. No bloquea: la cabaña los carga desde la pantalla Ubicaciones.
 
 ---
 

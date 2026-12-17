@@ -20,6 +20,7 @@ import {
   ControlQuery,
   IControlsRepository,
   JustificationRow,
+  QuarantineCohortRow,
   UpcomingBirthRow,
 } from '../../domain/notifications.repository.interface';
 
@@ -326,6 +327,48 @@ export class ControlsTypeormRepository implements IControlsRepository {
         WHERE deleted_at IS NULL AND NOT is_external AND status = 'ALIVE'`,
     );
     return r.n;
+  }
+
+  async quarantineCohorts(
+    enteredFrom: string,
+    enteredTo: string,
+  ): Promise<QuarantineCohortRow[]> {
+    const rows = await this.db.query<
+      {
+        place_type: 'LOCATION' | 'ANIMAL_GROUP';
+        place_id: string;
+        place_name: string;
+        entered_on: string;
+        animals: string[];
+      }[]
+    >(
+      `SELECT q.place_type, q.place_id, q.place_name, m.entered_on::text AS entered_on,
+              array_agg(coalesce(a.ear_tag, a.name, 'sin identificar')
+                        ORDER BY a.ear_tag NULLS LAST, a.name) AS animals
+         FROM animal_movements m
+         JOIN animals a ON a.id = m.animal_id
+         LEFT JOIN locations l ON l.id = m.location_id
+         LEFT JOIN animal_groups g ON g.id = m.group_id
+         CROSS JOIN LATERAL (
+           SELECT CASE WHEN l.purpose = 'QUARANTINE' THEN 'LOCATION' ELSE 'ANIMAL_GROUP' END AS place_type,
+                  CASE WHEN l.purpose = 'QUARANTINE' THEN l.id ELSE g.id END AS place_id,
+                  CASE WHEN l.purpose = 'QUARANTINE' THEN l.name ELSE g.name END AS place_name
+         ) q
+        WHERE m.left_on IS NULL AND m.deleted_at IS NULL
+          AND a.deleted_at IS NULL AND a.status = 'ALIVE'
+          AND (l.purpose = 'QUARANTINE' OR g.purpose = 'QUARANTINE')
+          AND m.entered_on BETWEEN $1::date AND $2::date
+        GROUP BY q.place_type, q.place_id, q.place_name, m.entered_on
+        ORDER BY m.entered_on, q.place_name`,
+      [enteredFrom, enteredTo],
+    );
+    return rows.map((r) => ({
+      placeType: r.place_type,
+      placeId: r.place_id,
+      placeName: r.place_name,
+      enteredOn: r.entered_on,
+      animals: r.animals,
+    }));
   }
 
   async upcomingBirths(from: string, to: string): Promise<UpcomingBirthRow[]> {

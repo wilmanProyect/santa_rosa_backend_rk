@@ -27,7 +27,8 @@ El contrato completo de cada endpoint (todos los campos, todos los códigos de e
 19. [Módulo: Copias de seguridad](#19-módulo-copias-de-seguridad)
 20. [Módulo: Notificaciones y controles](#20-módulo-notificaciones-y-controles)
 21. [Módulo: Indicadores](#21-módulo-indicadores)
-22. [Orden sugerido de implementación](#22-orden-sugerido-de-implementación)
+22. [Módulo: Ubicaciones y lotes](#22-módulo-ubicaciones-y-lotes)
+23. [Orden sugerido de implementación](#23-orden-sugerido-de-implementación)
 
 ---
 
@@ -347,6 +348,10 @@ export const can = (granted: string[], ...required: Permission[]) =>
 | Recordatorios en el inicio | `animals:read` + `health:read` (diagnósticos y partos: + `reproduction:read`) |
 | Menú **Indicadores** (rebaño, inventario, crecimiento, mortalidad) | `indicators:read` + `animals:read` |
 | Pestaña **Costos sanitarios** de Indicadores | `indicators:read` + `health:read` |
+| Menú **Ubicaciones y lotes**, filtros por corral y lote, pestaña "Movimientos" de la ficha | `animals:read` |
+| Crear, editar, desactivar y eliminar ubicaciones | `locations:manage` |
+| Crear, editar, cerrar, reabrir y eliminar lotes | `animal-groups:manage` |
+| Botón "Mover" (en listados, ficha, ubicación y lote) y "Deshacer movimiento" | `animals:move` |
 
 Proteja también las **rutas**, no solo los botones: si el usuario entra a una URL sin el permiso, muestre "No tiene acceso" en lugar de una pantalla vacía.
 
@@ -579,6 +584,15 @@ export interface AnimalSummary {
   primaryPhoto: PrimaryPhoto | null;
   /** Precio en Bs. Solo viene con animals:read-price o animals:set-price; null = sin precio. */
   price?: number | null;
+  /** Ubicación y lote actuales. Viene en GET /animals y en la ficha; null = sin ubicar. */
+  placement?: CurrentPlacement | null;
+}
+
+export interface CurrentPlacement {
+  location: Ref | null;
+  group: Ref | null;
+  /** Desde cuándo está así. */
+  since: DateOnly;
 }
 
 export interface AnimalDetail extends AnimalSummary, Audit {
@@ -1026,6 +1040,29 @@ export const BIRTH_TYPE_LABEL: Record<'SINGLE' | 'TWIN' | 'TRIPLE_OR_MORE' | 'UN
   TWIN: 'Mellizos',
   TRIPLE_OR_MORE: 'Trillizos o más',
   UNKNOWN: 'Sin parto registrado',
+};
+
+export const LOCATION_TYPE_LABEL: Record<LocationType, string> = {
+  CORRAL: 'Corral',
+  PADDOCK: 'Potrero',
+  SHED: 'Galpón',
+  OTHER: 'Otro',
+};
+
+export const HERD_PURPOSE_LABEL: Record<HerdPurpose, string> = {
+  GENERAL: 'General',
+  BREEDING: 'Servicio (monta)',
+  MATERNITY: 'Parición',
+  REARING: 'Recría',
+  FATTENING: 'Engorde',
+  SALE: 'Venta',
+  QUARANTINE: 'Cuarentena',
+  INFIRMARY: 'Enfermería',
+};
+
+export const GROUP_STATUS_LABEL: Record<GroupStatus, string> = {
+  OPEN: 'Abierto',
+  CLOSED: 'Cerrado',
 };
 
 export const WEIGHING_TYPE_LABEL: Record<WeighingType, string> = {
@@ -2225,13 +2262,13 @@ Avisos en una **campana** y como **notificaciones push** del navegador, una pant
 ### 20.1 Tipos
 
 ```ts
-export type NotificationType = 'BIRTH_UPCOMING' | 'WEANING_DUE' | 'WEIGHING_DUE' | 'HEALTH_DUE' | 'GENERAL_VACCINATION';
+export type NotificationType = 'BIRTH_UPCOMING' | 'WEANING_DUE' | 'WEIGHING_DUE' | 'HEALTH_DUE' | 'GENERAL_VACCINATION' | 'QUARANTINE_DONE';
 export type ControlType = 'WEANING' | 'WEIGHING' | 'HEALTH';
 export type ControlState = 'OVERDUE' | 'TODAY' | 'UPCOMING' | 'LATER';
 
 export interface NotificationTarget {
-  type: 'BREEDING_SERVICE' | 'CONTROLS';
-  /** Id de la monta (BREEDING_SERVICE). */
+  type: 'BREEDING_SERVICE' | 'CONTROLS' | 'LOCATION' | 'ANIMAL_GROUP';
+  /** Id de la monta (BREEDING_SERVICE), de la ubicación (LOCATION) o del lote (ANIMAL_GROUP). */
   id: Uuid | null;
   /** Tipo de control (CONTROLS). */
   filter: ControlType | null;
@@ -2329,6 +2366,8 @@ export const CONTROL_PERMISSION: Record<ControlType, Permission> = {
 export function notificationUrl(target: NotificationTarget | null): string {
   if (target?.type === 'BREEDING_SERVICE' && target.id) return REPRODUCTION_ROUTES.serviceDetail(target.id);
   if (target?.type === 'CONTROLS') return `/controles?tipo=${target.filter ?? 'WEANING'}`;
+  if (target?.type === 'LOCATION' && target.id) return `/ubicaciones/${target.id}`;
+  if (target?.type === 'ANIMAL_GROUP' && target.id) return `/lotes/${target.id}`;
   return '/notificaciones';
 }
 ```
@@ -2534,7 +2573,141 @@ Tablero de solo lectura con los datos ya cargados. Detalle de cada respuesta en 
 
 ---
 
-## 22. Orden sugerido de implementación
+## 22. Módulo: Ubicaciones y lotes
+
+Dónde está cada animal (corral) y con qué grupo se trabaja (lote de manejo). Detalle en [API.md](API.md#ubicaciones-y-lotes).
+
+### 22.1 Conceptos
+
+- **Ubicación:** corral, potrero o galpón, con capacidad y uso opcionales.
+- **Lote:** grupo con nombre y propósito (servicio, recría, venta...), que se abre y se cierra. Es **independiente** del corral: un lote puede estar en un corral o repartido en varios.
+- **Movimiento:** el animal tiene un historial; el movimiento abierto es su situación actual (`placement` en el listado y la ficha). La ubicación **no se edita en el formulario del animal**: siempre se registra un movimiento.
+- Lo actualiza la API sola: la salida del animal cierra su movimiento (y lo reabre si se anula), y las crías nacen en el corral de la madre.
+- Los animales existentes empiezan **sin ubicación**.
+
+### 22.2 Tipos
+
+```ts
+export type LocationType = 'CORRAL' | 'PADDOCK' | 'SHED' | 'OTHER';
+export type HerdPurpose =
+  | 'GENERAL' | 'BREEDING' | 'MATERNITY' | 'REARING'
+  | 'FATTENING' | 'SALE' | 'QUARANTINE' | 'INFIRMARY';
+export type GroupStatus = 'OPEN' | 'CLOSED';
+
+export interface Occupancy {
+  animals: number;
+  males: number;
+  females: number;
+}
+
+export interface Location extends Audit {
+  id: Uuid;
+  name: string;
+  type: LocationType;
+  purpose: HerdPurpose;
+  capacity: number | null;
+  description: string | null;
+  isActive: boolean;
+  /** rate: % de la capacidad; null sin capacidad. */
+  occupancy: Occupancy & { rate: number | null };
+}
+
+export interface AnimalGroup extends Audit {
+  id: Uuid;
+  name: string;
+  purpose: HerdPurpose;
+  description: string | null;
+  openedOn: DateOnly;
+  closedOn: DateOnly | null;
+  status: GroupStatus;
+  occupancy: Occupancy;
+}
+
+/** Animal presente en una ubicación o lote (detalle de cada uno). */
+export interface PlacedAnimal {
+  id: Uuid;
+  earTag: string | null;
+  name: string | null;
+  species: Species;
+  sex: Sex;
+  birthDate: DateOnly | null;
+  location: Ref | null;
+  group: Ref | null;
+  since: DateOnly;
+}
+
+export interface Movement {
+  id: Uuid;
+  location: Ref | null;
+  group: Ref | null;
+  enteredOn: DateOnly;
+  /** null: es su situación actual. */
+  leftOn: DateOnly | null;
+  /** true: lo cerró la salida del animal (muerte, venta...). */
+  closedByExit: boolean;
+  reason: string | null;
+  createdAt: DateTime;
+  createdBy: Uuid | null;
+}
+
+/** POST /movements. En locationId y groupId: id = cambia, null = quita, omitido = no cambia. */
+export interface MoveAnimalsRequest {
+  animalIds?: Uuid[];
+  fromLocationId?: Uuid;
+  fromGroupId?: Uuid;
+  locationId?: Uuid | null;
+  groupId?: Uuid | null;
+  date?: DateOnly;
+  reason?: string | null;
+}
+
+export interface MoveResult {
+  moved: number;
+  unchanged: number;
+  warnings: string[];
+}
+```
+
+### 22.3 Pantallas
+
+| Pantalla | Endpoint | Qué mostrar |
+| --- | --- | --- |
+| **Ubicaciones** | `GET /locations` | Tarjetas o tabla: nombre, tipo, uso, ocupación `animals / capacity` con barra (`occupancy.rate`; en rojo si pasa de 100), machos y hembras. Filtros: activas o inactivas, uso. Botón "Nueva" (`locations:manage`). |
+| **Detalle de ubicación** | `GET /locations/:id` | Datos, ocupación y la tabla `animals` (arete, nombre, sexo, lote, "desde"), con selección múltiple y "Mover". Botones "Editar", "Desactivar" (`isActive: false`) y "Eliminar". |
+| **Lotes** | `GET /animal-groups` | Pestañas Abiertos / Cerrados (`status`). Nombre, propósito, apertura, cantidad de animales. Botón "Nuevo" (`animal-groups:manage`). |
+| **Detalle de lote** | `GET /animal-groups/:id` | Igual que la ubicación, con la columna "Corral". Botones "Mover todo el lote" (`fromGroupId`), "Cerrar" (`POST .../close`) y "Reabrir". |
+| **Diálogo Mover** | `POST /movements` | Ver 22.4. |
+| **Pestaña "Movimientos" de la ficha** | `GET /animals/:id/movements` | Línea de tiempo: corral y lote, de `enteredOn` a `leftOn` ("actual" si es null), motivo. Etiqueta "Salida" si `closedByExit`. Botón "Deshacer" solo en el movimiento actual (`DELETE /animals/:id/movements/current`, con confirmación). |
+
+### 22.4 Diálogo "Mover"
+
+- Se abre desde la selección del listado de animales, desde el detalle de una ubicación o un lote, o desde la ficha.
+- **Campos:**
+  - **Ubicación de destino:** select de ubicaciones activas, más "No cambiar" (omitir el campo) y "Sacar del corral" (`null`);
+  - **Lote:** select de lotes abiertos, con las mismas dos opciones (sacar del lote = `null`);
+  - **Fecha:** por defecto hoy;
+  - **Motivo:** opcional.
+- **Envío:**
+  - con una selección: `animalIds`;
+  - con "Mover todo el lote" o "Mover todo el corral": `fromGroupId` o `fromLocationId`.
+- **Respuesta:** muestre "Se movieron N animales" (y "M ya estaban ahí" si `unchanged > 0`). Muestre los `warnings` (capacidad superada) como aviso amarillo: el movimiento **ya se guardó**.
+- **Error `400`:** el mensaje lista los animales con problema (por ejemplo, uno que ya salió de la cabaña). No se movió ninguno.
+
+### 22.5 Cambios en pantallas existentes
+
+- **Listado de animales:**
+  - columnas "Corral" y "Lote" (`placement`, "—" si es null);
+  - filtros por ubicación (`locationId`), lote (`groupId`) y "Sin ubicar" (`unplaced=true`);
+  - acción masiva **Mover**.
+- **Ficha del animal:** el corral y el lote en la cabecera, con "desde" (`placement.since`), y la pestaña **Movimientos**.
+- **Jornada de pesaje y aplicación sanitaria masiva:** botón **"Cargar corral" o "Cargar lote"**, que trae los animales de `GET /locations/:id` o `GET /animal-groups/:id` (campo `animals`) a la lista.
+- **Primera carga:** un acceso "Ubicar animales" que lista `GET /animals?status=ALIVE&unplaced=true` para ubicarlos por grupos.
+- **Notificaciones:** el tipo `QUARANTINE_DONE` lleva a la ubicación o al lote (ver `notificationUrl`).
+- **Formulario de animales:** no lleva ubicación (se mueve después de crearlo).
+
+---
+
+## 23. Orden sugerido de implementación
 
 1. **Base:** cliente HTTP con refresh ([sección 2](#2-cliente-http-tokens-refresh-y-errores)), tipos y etiquetas.
 2. **Autenticación:** login, cambio de contraseña obligatorio, sesión al recargar, logout, guard de rutas.
@@ -2554,6 +2727,7 @@ Tablero de solo lectura con los datos ya cargados. Detalle de cada respuesta en 
 16. **Reproducción:** formulario de monta con revisión en vivo, listado por estado, diagnóstico, parto con una fila por cría, pestaña en la ficha, indicadores, confirmación de categoría.
 17. **Notificaciones y controles:** campana con consulta cada 60 s, pantalla de controles con justificación (individual y múltiple), configuración, y por último el service worker con las notificaciones push.
 18. **Indicadores:** edad y crecimiento en la ficha del animal, causa de muerte en la salida, y el tablero ([sección 21](#21-módulo-indicadores)).
+19. **Ubicaciones y lotes:** catálogos, diálogo Mover, columnas y filtros en el listado, pestaña Movimientos y "Cargar corral o lote" en las operaciones masivas ([sección 22](#22-módulo-ubicaciones-y-lotes)).
 
 ### Checklist rápido
 
@@ -2580,4 +2754,6 @@ Tablero de solo lectura con los datos ya cargados. Detalle de cada respuesta en 
 - [ ] El permiso de notificaciones se pide solo al tocar el botón, y al cerrar sesión se borra la suscripción **antes** del token.
 - [ ] `sw.js` se sirve desde la raíz y sin caché.
 - [ ] Justificar peso o sanidad exige nueva fecha; en el destete se puede cerrar sin fecha.
+- [ ] La ubicación de un animal se cambia con `POST /movements`, nunca desde el formulario del animal.
+- [ ] El diálogo Mover distingue "No cambiar" (omitir el campo) de "Sacar" (`null`).
 - [ ] El registro de actividad muestra los ids con `refs` y los valores `"[oculto]"` tal cual, sin intentar mostrar la contraseña.

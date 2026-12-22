@@ -28,7 +28,8 @@ El contrato completo de cada endpoint (todos los campos, todos los códigos de e
 20. [Módulo: Notificaciones y controles](#20-módulo-notificaciones-y-controles)
 21. [Módulo: Indicadores](#21-módulo-indicadores)
 22. [Módulo: Ubicaciones y lotes](#22-módulo-ubicaciones-y-lotes)
-23. [Orden sugerido de implementación](#23-orden-sugerido-de-implementación)
+23. [Módulo: Comercialización](#23-módulo-comercialización)
+24. [Orden sugerido de implementación](#24-orden-sugerido-de-implementación)
 
 ---
 
@@ -277,6 +278,8 @@ export const PERMISSIONS = {
   ANIMAL_PHOTOS_DELETE: 'animal-photos:delete',
   ANIMALS_ISSUE_CERTIFICATE: 'animals:issue-certificate',
   ANIMALS_CONFIRM_GENETIC_CATEGORY: 'animals:confirm-genetic-category',
+  ANIMALS_READ_PRICE: 'animals:read-price',
+  ANIMALS_SET_PRICE: 'animals:set-price',
   WEIGHINGS_WRITE: 'weighings:write',
   HEALTH_READ: 'health:read',
   HEALTH_WRITE: 'health:write',
@@ -289,6 +292,13 @@ export const PERMISSIONS = {
   REVIEWS_CREATE: 'reviews:create',
   REVIEWS_RESOLVE: 'reviews:resolve',
   AUDIT_READ: 'audit:read',
+  CUSTOMERS_MANAGE: 'customers:manage',
+  SALES_READ: 'sales:read',
+  SALES_CREATE: 'sales:create',
+  SALES_CANCEL: 'sales:cancel',
+  SALES_COLLECT: 'sales:collect',
+  SALES_COMMISSIONS: 'sales:commissions',
+  EXCHANGE_RATES_MANAGE: 'exchange-rates:manage',
   BACKUPS_CREATE: 'backups:create',
   BACKUPS_RESTORE: 'backups:restore',
   NOTIFICATIONS_SETTINGS: 'notifications:settings',
@@ -352,6 +362,16 @@ export const can = (granted: string[], ...required: Permission[]) =>
 | Crear, editar, desactivar y eliminar ubicaciones | `locations:manage` |
 | Crear, editar, cerrar, reabrir y eliminar lotes | `animal-groups:manage` |
 | Botón "Mover" (en listados, ficha, ubicación y lote) y "Deshacer movimiento" | `animals:move` |
+| Menú **Comercialización** (ventas, oferta, reservas, clientes) y situación comercial en la ficha | `sales:read` |
+| Ver precios, totales y saldos de ofertas y ventas; recibos; **Reporte de ventas** | + `animals:read-price` |
+| Crear, editar y eliminar clientes | `customers:manage` |
+| Poner en oferta, cambiar el precio de lista, **Nueva venta** | `sales:create` + `animals:read-price` |
+| Retirar de la oferta, reservar, editar plazo y notas de la venta | `sales:create` |
+| Registrar y anular pagos (también el pago al vender) | `sales:collect` + `animals:read-price` |
+| Anular una venta | `sales:cancel` |
+| **Vendedores y comisiones** | `sales:commissions` (los montos de las ventas, + `animals:read-price`) |
+| Ver el tipo de cambio del dólar | Cualquier usuario |
+| Registrar, corregir y quitar el **tipo de cambio** | `exchange-rates:manage` |
 
 Proteja también las **rutas**, no solo los botones: si el usuario entra a una URL sin el permiso, muestre "No tiene acceso" en lugar de una pantalla vacía.
 
@@ -582,8 +602,13 @@ export interface AnimalSummary {
   dam: ParentRef | null;
   sire: ParentRef | null;
   primaryPhoto: PrimaryPhoto | null;
-  /** Precio en Bs. Solo viene con animals:read-price o animals:set-price; null = sin precio. */
-  price?: number | null;
+  /** Los 4 campos de precio solo vienen con animals:read-price o animals:set-price. */
+  price?: number | null; // en priceCurrency; null = sin precio
+  priceCurrency?: Currency;
+  /** Equivalente en Bs (en USD, al último tipo de cambio); null si falta el tipo de cambio. */
+  priceBs?: number | null;
+  /** Tipo de cambio usado para priceBs; null si el precio está en Bs. */
+  priceRate?: { date: DateOnly; rate: number } | null;
   /** Ubicación y lote actuales. Viene en GET /animals y en la ficha; null = sin ubicar. */
   placement?: CurrentPlacement | null;
 }
@@ -1160,6 +1185,53 @@ export const GENETIC_CATEGORY_CHANGE_LABEL: Record<GeneticCategoryChangeKind, st
   MANUAL: 'Editada a mano',
 };
 
+export const CUSTOMER_TYPE_LABEL: Record<CustomerType, string> = { PERSON: 'Persona', FARM: 'Cabaña o empresa' };
+
+export const DOCUMENT_TYPE_LABEL: Record<CustomerDocumentType, string> = { CI: 'CI', NIT: 'NIT', OTHER: 'Otro' };
+
+export const COMMISSION_TYPE_LABEL: Record<CommissionType, string> = {
+  PERCENT: 'Porcentaje de la venta',
+  FIXED: 'Monto fijo por venta',
+};
+
+export const SALE_CHANNEL_LABEL: Record<SaleChannel, string> = {
+  DIRECT: 'Venta directa',
+  FAIR: 'Feria',
+  AUCTION: 'Remate',
+};
+
+export const SALE_STATUS_LABEL: Record<SaleStatus, string> = { CONFIRMED: 'Vigente', CANCELLED: 'Anulada' };
+
+export const COLLECTION_STATUS_LABEL: Record<CollectionStatus, string> = {
+  PENDING: 'Por cobrar',
+  PARTIAL: 'Pago parcial',
+  PAID: 'Pagada',
+};
+
+export const CURRENCY_LABEL: Record<Currency, string> = { BOB: 'Bolivianos (Bs)', USD: 'Dólares (USD)' };
+export const CURRENCY_SYMBOL: Record<Currency, string> = { BOB: 'Bs', USD: 'USD' };
+
+export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
+  CASH: 'Efectivo',
+  TRANSFER: 'Transferencia bancaria',
+  QR: 'Pago por QR',
+  CHECK: 'Cheque',
+  OTHER: 'Otro',
+};
+
+export const RESERVATION_STATUS_LABEL: Record<ReservationStatus, string> = {
+  ACTIVE: 'Activa',
+  FULFILLED: 'Vendido',
+  CANCELLED: 'Cancelada',
+  EXPIRED: 'Vencida',
+};
+
+export const OFFER_CLOSE_REASON_LABEL: Record<OfferCloseReason, string> = {
+  WITHDRAWN: 'Retirado de la oferta',
+  SOLD: 'Vendido',
+  EXITED: 'Salió de la cabaña',
+};
+
 export const USER_STATUS_LABEL: Record<UserStatus, string> = { ACTIVE: 'Activo', INACTIVE: 'De baja' };
 
 export const INACTIVE_REASON_LABEL: Record<InactiveReason, string> = {
@@ -1407,7 +1479,7 @@ interface AuditEntry {
 }
 
 interface AuditRef {
-  type: 'animal' | 'breed' | 'color' | 'area' | 'product' | 'role' | 'permission' | 'user';
+  type: 'animal' | 'breed' | 'color' | 'area' | 'product' | 'role' | 'permission' | 'user' | 'customer' | 'seller' | 'sale';
   label: string;
 }
 
@@ -1514,11 +1586,13 @@ Cada raza es de **una especie**: agrupe o filtre la lista por Ovino / Caprino. E
 | `colorId`, `geneticCategory` | Selects |
 | `isExternal` | Pestaña aparte "Reproductores externos" |
 | `identifierException=true` | Filtro "Casos especiales" (arete o ABSID repetido) |
+| `ageStage` | Select "Etapa" con `AGE_STAGE_LABEL`, en orden de edad |
+| `minAgeMonths`, `maxAgeMonths` | "Edad (meses) desde / hasta", números enteros; ambos incluidos. Valide que desde ≤ hasta (la API responde `400`) |
 | `parentId` | No es un filtro visible: se usa para la pestaña "Crías" ([12.7](#127-ficha-genealogía-y-crías)) |
 
 **Columnas sugeridas:** foto (`primaryPhoto?.thumbnailUrl` o un avatar genérico), arete, nombre, especie, raza, sexo, edad (calculada con `birthDate`), categoría, estado. Muestre una insignia si `identifierException` es `true`.
 
-La edad **no viene del backend**: calcúlela desde `birthDate`, en meses para animales jóvenes y en años y meses para los adultos.
+La edad **no viene en el listado**: calcúlela desde `birthDate`, en meses para animales jóvenes y en años y meses para los adultos. Los filtros de edad sí los resuelve la API, con la edad a hoy (o a la fecha de salida si el animal salió): no filtre en el navegador, porque el listado es paginado.
 
 ### 12.3 Formulario de alta y edición
 
@@ -1589,10 +1663,12 @@ En externos, `sourceFarm` sirve para la cabaña o el centro de semen de origen.
 
 | Campo | Regla |
 | --- | --- |
-| `price` | Bs, `>= 0`, hasta 2 decimales. `null` lo quita. Solo animales de la cabaña (no externos). |
+| `price` | `>= 0`, hasta 2 decimales, en la moneda de `priceCurrency`. `null` lo quita. Solo animales de la cabaña (no externos). |
+| `priceCurrency` | `BOB` (por defecto) \| `USD`. |
 
-- **Muestre el campo solo si el usuario tiene `animals:set-price`.** Si no lo tiene, **no envíe `price`** (ni siquiera `null`): la API responde `403` y no guarda el resto del cambio.
-- En la ficha y el listado, muestre el precio solo si `'price' in animal` (la API lo omite a quien no tiene permiso). Formato: `Bs 2.500,00`. `null` → "Sin precio".
+- **Muestre los campos solo si el usuario tiene `animals:set-price`.** Si no lo tiene, **no envíe `price` ni `priceCurrency`** (ni siquiera `null`): la API responde `403` y no guarda el resto del cambio.
+- **Moneda:** selector `Bs | USD` junto al precio. Al cambiar la moneda de un precio ya cargado, envíe siempre `price` y `priceCurrency` juntos: el monto no se convierte solo y la API responde `400` si llega solo la moneda. En USD muestre mientras se escribe "≈ Bs …" con el último tipo de cambio (`GET /exchange-rates/current`, ver [23.7](#237-dólares-y-tipo-de-cambio)).
+- En la ficha y el listado, muestre el precio solo si `'price' in animal` (la API lo omite a quien no tiene permiso). Formato según `priceCurrency`: `Bs 2.500,00` o `USD 800,00`. En USD agregue debajo `priceBs` como referencia: "≈ Bs 7.976,00 (TC 9,97 del 22/12/2026)", con `priceRate`; si `priceBs` es `null`, "Sin tipo de cambio registrado". `null` → "Sin precio".
 - Columna "Precio" opcional en el listado, visible solo con `animals:read-price` o `animals:set-price`.
 
 #### Edición (PATCH)
@@ -1659,6 +1735,7 @@ async function saveAnimal(input: AnimalInput) {
   - **Venta** en retiro → se guarda; la respuesta trae `warnings`: muéstrelos.
   - Para avisar antes de abrir el modal, use `animal.withdrawal` de la ficha.
 - No aplica a animales externos (`400`): oculte el botón.
+- **Venta:** se registra en [Comercialización](#23-módulo-comercialización), no aquí. Un animal que está en una venta no se corrige desde la ficha (`409`): hay que anular la venta.
 - Los animales **importados de la planilla** pueden tener una salida sin fecha (`statusDate: null`): muestre "Fecha desconocida".
 
 ### 12.6 Certificado ABSID
@@ -2707,7 +2784,321 @@ export interface MoveResult {
 
 ---
 
-## 23. Orden sugerido de implementación
+## 23. Módulo: Comercialización
+
+Clientes, animales en oferta, reservas, ventas, pagos y comisiones. Detalle en [API.md](API.md#comercialización).
+
+### 23.1 Conceptos
+
+- **Vender se hace desde la venta**, no desde "Registrar salida". Al guardarla, la API pasa los animales a "Vendido".
+- **Oferta:** animal publicado con un precio de lista. **Reserva:** animal apartado para un cliente hasta una fecha. Son independientes: se puede reservar o vender un animal que no está en oferta.
+- **Venta:** número correlativo, cliente, canal (directa, feria, remate), animales con su precio y descuento. No se edita (salvo plazo y notas) ni se borra: se **anula** con motivo.
+- **Cobro:** la venta recibe uno o varios pagos, cada uno con su recibo. El estado de cobro lo calcula la API.
+- **Comisión:** queda fija en la venta según el vendedor elegido. Siempre en Bs.
+- **Moneda:** una oferta, una venta y un pago pueden estar en Bs (`BOB`) o en dólares (`USD`). Nunca escriba "Bs" fijo delante de un monto: use `currency` (ver [23.7](#237-dólares-y-tipo-de-cambio)).
+- **Montos opcionales:** sin `animals:read-price` la API **no envía** `amounts`, `price`, `listPrice` ni `amount`. Trátelos como opcionales y oculte la columna, no muestre 0.
+
+### 23.2 Tipos
+
+```ts
+export type CustomerType = 'PERSON' | 'FARM';
+export type CustomerDocumentType = 'CI' | 'NIT' | 'OTHER';
+export type CommissionType = 'PERCENT' | 'FIXED';
+export type SaleChannel = 'DIRECT' | 'FAIR' | 'AUCTION';
+export type PaymentMethod = 'CASH' | 'TRANSFER' | 'QR' | 'CHECK' | 'OTHER';
+export type CollectionStatus = 'PENDING' | 'PARTIAL' | 'PAID';
+export type SaleStatus = 'CONFIRMED' | 'CANCELLED';
+export type ReservationStatus = 'ACTIVE' | 'FULFILLED' | 'CANCELLED' | 'EXPIRED';
+export type OfferCloseReason = 'WITHDRAWN' | 'SOLD' | 'EXITED';
+export type Currency = 'BOB' | 'USD';
+
+export interface ExchangeRate {
+  date: DateOnly;
+  rate: number; // Bs por 1 dólar, hasta 4 decimales
+  updatedAt: string;
+  updatedBy: { id: Uuid; name: string } | null;
+}
+export interface CurrentExchangeRate {
+  date: DateOnly; // hoy, según la API
+  today: ExchangeRate | null; // null: falta registrar el de hoy
+  latest: ExchangeRate | null;
+}
+
+export interface NamedRef { id: Uuid; name: string }
+export interface SaleAnimalRef {
+  id: Uuid;
+  earTag: string | null;
+  name: string | null;
+  species: Species;
+  sex: Sex;
+}
+
+export interface Customer {
+  id: Uuid;
+  type: CustomerType;
+  name: string;
+  documentType: CustomerDocumentType | null;
+  documentNumber: string | null;
+  contactName: string | null;
+  phone: string | null;
+  email: string | null;
+  locality: string | null;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export type CustomerListItem = Customer & { sales: number };
+export interface CustomerDetail extends Customer {
+  /** total y balance en Bs; balances: lo que debe en cada moneda. */
+  summary: {
+    sales: number;
+    animals: number;
+    total?: number;
+    balance?: number;
+    balances?: Record<Currency, number>;
+  };
+  purchases: Sale[];
+}
+
+export interface Seller {
+  id: Uuid;
+  name: string;
+  phone: string | null;
+  isActive: boolean;
+  commissionType?: CommissionType; // solo con sales:commissions
+  commissionValue?: number;
+}
+
+export interface SaleOffer {
+  id: Uuid;
+  currency: Currency;
+  listPrice?: number; // en `currency`; solo con animals:read-price
+  listPriceBs?: number | null; // referencia con el último tipo de cambio; null: no hay ninguno
+  notes: string | null;
+  offeredOn: DateOnly;
+  closedOn: DateOnly | null;
+  closeReason: OfferCloseReason | null;
+  animal: SaleAnimalRef & {
+    birthDate: DateOnly | null;
+    breed: string;
+    geneticCategory: GeneticCategory | null;
+    geneticCategoryConfirmed: boolean;
+    absidRegistry: string | null;
+  };
+  dam: Pick<SaleAnimalRef, 'id' | 'earTag' | 'name'> | null;
+  sire: Pick<SaleAnimalRef, 'id' | 'earTag' | 'name'> | null;
+  reservation: { id: Uuid; customer: NamedRef; expiresOn: DateOnly } | null;
+  age: AgeClassification | null;
+  lastWeight: { weighedAt: DateOnly; weightKg: number; isEstimated: boolean } | null;
+  adjustedWeights: Pick<GrowthProfile, 'weaning' | 'sixMonths' | 'yearling'>;
+  photo: { id: Uuid; thumbnailUrl: string; urlsExpireAt: string } | null;
+}
+
+export interface Reservation {
+  id: Uuid;
+  animal: SaleAnimalRef;
+  customer: NamedRef;
+  reservedOn: DateOnly;
+  expiresOn: DateOnly;
+  status: ReservationStatus;
+  saleId: Uuid | null;
+  notes: string | null;
+  cancelReason: string | null;
+}
+
+export interface Sale {
+  id: Uuid;
+  number: number;
+  status: SaleStatus;
+  channel: SaleChannel;
+  eventName: string | null;
+  customer: NamedRef;
+  seller: NamedRef | null;
+  soldOn: DateOnly;
+  dueOn: DateOnly | null;
+  notes: string | null;
+  animals: number;
+  collectionStatus: CollectionStatus | null; // null: anulada
+  overdue: boolean;
+  currency: Currency;
+  exchangeRate: number | null; // Bs por dólar en la fecha de la venta
+  /** En `currency`, salvo totalBs. */
+  amounts?: {
+    subtotal: number;
+    discount: number;
+    total: number;
+    paid: number;
+    balance: number;
+    totalBs: number;
+  };
+  /** Ausente: sin permiso. null: venta sin vendedor. `amount` en Bs. */
+  commission?: { type: CommissionType; value: number; amount: number; paidOn: DateOnly | null } | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  createdAt: string;
+  createdBy: Uuid | null;
+}
+
+export interface SalePayment {
+  id: Uuid;
+  receiptNumber: number;
+  paidOn: DateOnly;
+  currency: Currency; // la del pago: puede no ser la de la venta
+  amount?: number;
+  exchangeRate: number | null; // null: se pagó en la moneda de la venta
+  appliedAmount?: number; // lo descontado del saldo, en la moneda de la venta
+  method: PaymentMethod;
+  reference: string | null;
+  notes: string | null;
+  voidedAt: string | null;
+  voidReason: string | null;
+  createdAt: string;
+}
+
+export interface SaleDetail extends Sale {
+  lines: { id: Uuid; animal: SaleAnimalRef; price?: number }[];
+  payments: SalePayment[];
+}
+
+export interface PaymentInput {
+  amount: number;
+  currency?: Currency; // por defecto, la de la venta
+  method: PaymentMethod;
+  paidOn?: DateOnly;
+  reference?: string | null;
+  notes?: string | null;
+}
+
+export interface CreateSaleInput {
+  channel?: SaleChannel;
+  eventName?: string | null; // obligatorio en FAIR y AUCTION
+  customerId: Uuid;
+  sellerId?: Uuid | null;
+  soldOn?: DateOnly;
+  dueOn?: DateOnly | null;
+  currency?: Currency; // por defecto BOB
+  lines: { animalId: Uuid; price?: number }[];
+  discount?: number;
+  notes?: string | null;
+  payment?: PaymentInput;
+}
+export interface CreateSaleResult { sale: SaleDetail; warnings: string[] }
+
+export interface SalesGroup { sales: number; animals: number; amount: number; averagePrice: number }
+export interface SalesReport {
+  totals: SalesGroup & { collected: number; outstanding: number };
+  byMonth: (SalesGroup & { month: string })[]; // "2026-12"
+  byChannel: (SalesGroup & { channel: SaleChannel })[];
+  byEvent: (SalesGroup & { channel: SaleChannel; eventName: string })[];
+  byCustomer: (SalesGroup & { customer: NamedRef })[];
+  bySpecies: (SalesGroup & { species: Species })[];
+  byGeneticCategory: (SalesGroup & { geneticCategory: GeneticCategory | null })[];
+}
+
+export interface CommissionsReport {
+  totals: { pending: number; paid: number };
+  sellers: { seller: NamedRef; sales: number; pending: number; paid: number }[];
+  sales: Sale[];
+}
+
+export interface AnimalCommercial {
+  offer: {
+    id: Uuid;
+    offeredOn: DateOnly;
+    notes: string | null;
+    currency: Currency;
+    listPrice?: number;
+    listPriceBs?: number | null;
+  } | null;
+  reservation: Reservation | null;
+  sale: Sale | null;
+}
+```
+
+Las etiquetas están en la [sección 5](#5-etiquetas-de-los-valores-fijos).
+
+### 23.3 Pantallas
+
+| Pantalla | Endpoint | Qué mostrar |
+| --- | --- | --- |
+| **Ventas** | `GET /sales` | Número, fecha, cliente, canal y evento, animales, total, saldo y estado de cobro (en rojo "Vencida" si `overdue`). Filtros: texto, período, canal, estado de cobro, vendedor, "Vencidas", anuladas. Botón "Nueva venta". |
+| **Nueva venta** | `POST /sales` | Ver 23.4. |
+| **Ficha de la venta** | `GET /sales/:id` | Cabecera, animales con su precio, subtotal, descuento, total, pagado y saldo; pagos con su recibo; comisión. Botones según 23.5. |
+| **Oferta** | `GET /sale-offers` | Tarjetas con foto, arete, nombre, edad, categoría de pista (`age.showCategory`), categoría genética, último peso, padres y precio. Etiqueta "Reservado para … hasta …". Acciones: editar precio, retirar, reservar, vender (selección múltiple → Nueva venta). |
+| **Poner en oferta** | `POST /sale-offers` | Selección de animales vivos con su precio (por defecto, el del animal). También como acción masiva en el listado de animales. |
+| **Catálogo PDF** | `GET /sale-offers/catalog.pdf` | Diálogo: título, especie, sexo, "Incluir precios", "Incluir reservados". |
+| **Reservas** | `GET /reservations` | Animal, cliente, vence, estado. Acciones en las activas: prorrogar, cancelar (con motivo), vender. |
+| **Clientes** | `GET /customers` | Lista con búsqueda; formulario; ficha con `summary` (compras, total, saldo) y sus ventas. Permita crear un cliente sin salir de Nueva venta o Reservar. |
+| **Vendedores y comisiones** | `GET /sellers`, `GET /sales/commissions` | Totales por pagar y pagadas, por vendedor, y el detalle de ventas con "Marcar como pagada" y "Quitar pago". Alta y edición de vendedores. |
+| **Tipo de cambio** | `GET /exchange-rates/current`, `GET /exchange-rates` | El de hoy, el historial con quién lo cargó y el formulario. Ver [23.7](#237-dólares-y-tipo-de-cambio). |
+| **Reporte de ventas** | `GET /sales/report` | Todo en Bs. Totales, evolución mensual y desglose por canal, evento, cliente, especie y categoría genética. |
+
+### 23.4 Nueva venta
+
+1. **Datos:** cliente, canal, nombre del evento (solo en feria o remate), vendedor (activos), fecha.
+2. **Animales:** buscador de animales vivos (primero los que están en oferta). Precio por defecto: el de la oferta, luego el del animal; si no hay, es obligatorio escribirlo. Marque los reservados para otro cliente y no permita elegirlos.
+3. **Totales:** subtotal, descuento y total en vivo, en la moneda de la venta.
+4. **Pago:** "Paga todo", "Paga una parte" o "Paga después". Envíe `payment` en los dos primeros casos (exige `sales:collect`; sin ese permiso, ofrezca solo "Paga después"). Con saldo, pida la fecha límite (`dueOn`).
+5. **Al guardar:** muestre los `warnings` (p. ej. período de retiro) como aviso amarillo: la venta ya está guardada. Vaya a la ficha y ofrezca el recibo y el certificado de cada animal.
+
+`409`: un animal ya no está disponible o está reservado; muestre el mensaje y conserve el formulario. No se guardó nada. Deshabilite el botón mientras se envía, para no registrar la venta dos veces.
+
+### 23.5 Ficha de la venta
+
+- **Registrar pago** (`sales:collect` + `animals:read-price`): si hay saldo. Monto por defecto: el saldo. Después, abra el recibo.
+- **Recibo PDF:** por cada pago. Ábralo con `fetch` + blob, como el certificado (necesita el token).
+- **Anular pago:** pide el motivo. El pago sigue en la lista, tachado, con su motivo.
+- **Anular venta** (`sales:cancel`): pide el motivo y confirma "Los animales vuelven al inventario". Si tiene pagos vigentes o la comisión pagada, la API responde `409`: explique qué anular primero.
+- **Editar:** solo plazo y notas.
+- Una venta anulada muestra "Anulada" con su motivo, sin botones.
+
+### 23.6 Cambios en pantallas existentes
+
+- **Ficha del animal:** pida `GET /animals/:id/commercial` si el usuario tiene `sales:read`. Muestre "En oferta (Bs … o USD …)", "Reservado para …" o "Vendido: venta N.º …", con enlace. Acciones: Poner en oferta, Reservar, Vender.
+- **Registrar salida (12.5):** quite "Venta" de las opciones para quien tiene `sales:create` y envíelo a Nueva venta.
+- **"Corregir: volver a Vivo":** ocúltelo si el animal tiene `sale`; la API responde `409`. Ofrezca "Ver la venta".
+- **Actividad:** los `refs` agregan los tipos `customer`, `seller` y `sale`.
+
+### 23.7 Dólares y tipo de cambio
+
+La API compara, convierte y guarda; el frontend solo muestra el equivalente mientras se escribe. Reglas completas en [API.md › Monedas](API.md#monedas).
+
+**Aviso del día.** Al entrar a Comercialización, pida `GET /exchange-rates/current`:
+
+- con `today`: muestre "Dólar hoy: Bs 9,97";
+- sin `today`: aviso amarillo "Falta el tipo de cambio de hoy (último: Bs 9,50 del 20/12/2026)". Con `exchange-rates:manage`, agregue el botón "Registrar"; sin él, "Pida a un encargado que lo registre".
+
+**Registrar.** Diálogo con fecha (hoy por defecto, no futura) y valor (hasta 4 decimales). Envía `PUT /exchange-rates/:date`; sirve igual para corregir. Si el valor difiere más de un 10 % del último, pida confirmación: un error de tipeo queda guardado en las ventas del día.
+
+**Moneda en los formularios.** Selector `Bs | USD` junto al precio:
+
+| Dónde | Qué hacer |
+| --- | --- |
+| Poner en oferta, editar oferta | Selector por animal; por defecto, la moneda del precio del animal (`priceCurrency`). Proponga el precio del animal, convertido con el último tipo de cambio si se elige la otra moneda (la API hace lo mismo si no se envía `listPrice`). Al cambiar la moneda de una oferta, envíe también `listPrice`. |
+| Nueva venta | Un selector para toda la venta. Al cambiarlo, vuelva a calcular los precios propuestos (los de la oferta y los del animal). En USD muestre debajo del total "≈ Bs …" con el tipo de cambio de la fecha de la venta. |
+| Registrar pago | Selector; por defecto, la moneda de la venta. Si es la otra, muestre el tipo de cambio de la fecha del pago y cuánto descuenta. El botón "Pagar todo" envía el saldo convertido y redondeado a 2 decimales. |
+
+El tipo de cambio de una fecha que no es hoy: `GET /exchange-rates?from=FECHA&to=FECHA`. Si no hay, la API responde `400`; muestre el mensaje con el acceso para registrarlo y conserve el formulario.
+
+```ts
+export function convert(amount: number, from: Currency, to: Currency, rate: number): number {
+  if (from === to) return amount;
+  const cents = Math.round(amount * 100);
+  const units = Math.round(rate * 10_000);
+  return Math.round(from === 'USD' ? (cents * units) / 10_000 : (cents * 10_000) / units) / 100;
+}
+```
+
+**Mostrar montos:** `Bs 1.234,50` o `USD 1.234,50`, según `currency`.
+
+- **Listado y ficha de ventas:** los montos van en la moneda de la venta. En USD, agregue `totalBs` como dato secundario.
+- **Pagos en otra moneda:** "Bs 5.250,00 (USD 500,00 a 10,50)", con `amount`, `appliedAmount` y `exchangeRate`.
+- **Cliente:** muestre la deuda por moneda con `balances`.
+- No sume montos de ventas en monedas distintas: use `totalBs`, `summary` o el reporte.
+
+---
+
+## 24. Orden sugerido de implementación
 
 1. **Base:** cliente HTTP con refresh ([sección 2](#2-cliente-http-tokens-refresh-y-errores)), tipos y etiquetas.
 2. **Autenticación:** login, cambio de contraseña obligatorio, sesión al recargar, logout, guard de rutas.
@@ -2728,6 +3119,7 @@ export interface MoveResult {
 17. **Notificaciones y controles:** campana con consulta cada 60 s, pantalla de controles con justificación (individual y múltiple), configuración, y por último el service worker con las notificaciones push.
 18. **Indicadores:** edad y crecimiento en la ficha del animal, causa de muerte en la salida, y el tablero ([sección 21](#21-módulo-indicadores)).
 19. **Ubicaciones y lotes:** catálogos, diálogo Mover, columnas y filtros en el listado, pestaña Movimientos y "Cargar corral o lote" en las operaciones masivas ([sección 22](#22-módulo-ubicaciones-y-lotes)).
+20. **Comercialización:** clientes, oferta y catálogo PDF, reservas, nueva venta, pagos con recibo, comisiones y reporte ([sección 23](#23-módulo-comercialización)).
 
 ### Checklist rápido
 
@@ -2756,4 +3148,8 @@ export interface MoveResult {
 - [ ] Justificar peso o sanidad exige nueva fecha; en el destete se puede cerrar sin fecha.
 - [ ] La ubicación de un animal se cambia con `POST /movements`, nunca desde el formulario del animal.
 - [ ] El diálogo Mover distingue "No cambiar" (omitir el campo) de "Sacar" (`null`).
+- [ ] Vender se hace con `POST /sales`; "Registrar salida" ya no ofrece Venta a quien puede vender.
+- [ ] Los montos de ventas y ofertas son opcionales: sin permiso se oculta la columna, no se muestra 0.
+- [ ] Los `warnings` de la venta se muestran como aviso; un `409` conserva el formulario.
+- [ ] El recibo y el catálogo se abren con `fetch` + blob.
 - [ ] El registro de actividad muestra los ids con `refs` y los valores `"[oculto]"` tal cual, sin intentar mostrar la contraseña.

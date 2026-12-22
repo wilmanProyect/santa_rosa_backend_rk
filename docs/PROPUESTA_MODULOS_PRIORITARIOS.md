@@ -120,6 +120,7 @@ La base técnica está madura: arquitectura por capas (dominio, aplicación, inf
 - **Venta**:
   - documento con número correlativo, **canal** (directa, feria o remate, con el nombre del evento), cliente, **vendedor**, fecha y líneas (animal y precio);
   - **comisión del vendedor** por venta (porcentaje o monto fijo configurable por vendedor), con reporte de comisiones por pagar y pagadas;
+  - precios y pagos en **Bs o en dólares**, con el tipo de cambio diario registrado a mano por el personal autorizado (`exchange-rates:manage`);
   - descuento, forma de pago y estado de cobro (pendiente, parcial, pagado) con registro de pagos;
   - al confirmar, cada animal pasa a `SOLD` **en la misma transacción**, con la venta enlazada. Así deja de existir la venta "solo de texto".
 - **Anulación** con motivo: revierte el estado de los animales, sin borrar el documento.

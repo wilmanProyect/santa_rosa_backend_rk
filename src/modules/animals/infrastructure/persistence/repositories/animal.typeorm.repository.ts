@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, EntityManager, Repository } from 'typeorm';
+import {
+  Brackets,
+  EntityManager,
+  Repository,
+  SelectQueryBuilder,
+} from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import { Paginated, PaginationParams } from '@shared/domain/paginated';
 import { escapeLike } from '@shared/infrastructure/persistence/escape-like';
@@ -20,12 +25,19 @@ import { AnimalMapper } from '../mappers/animal.mapper';
 import { GeneticCategoryChange } from '../../../domain/models/genetic-category-change';
 import { GeneticCategoryChangeOrmEntity } from '../entities/genetic-category-change.orm-entity';
 import { GeneticCategoryChangeMapper } from '../mappers/genetic-category-change.mapper';
-import { Species } from '../../../domain/enums/animal.enums';
+import { AnimalStatus, Species } from '../../../domain/enums/animal.enums';
+import {
+  AgeStage,
+  NEWBORN_MAX_DAYS,
+  stageMonthRange,
+} from '../../../domain/animal-age';
+import { toDateOnly } from '@shared/domain/date-only';
 import { syncDamDeath } from '@modules/reproduction/infrastructure/persistence/dam-death.sync';
 import {
   findCurrentPlacements,
   syncPlacementWithStatus,
 } from '@modules/herd-management/infrastructure/persistence/animal-placement';
+import { syncSalesWithAnimal } from '@modules/sales/infrastructure/persistence/animal-sale.sync';
 import type { CurrentPlacement } from '@modules/herd-management/domain/repositories/herd.repository.interface';
 
 @Injectable()
@@ -36,6 +48,54 @@ export class AnimalTypeormRepository implements IAnimalRepository {
     @InjectRepository(GeneticCategoryChangeOrmEntity)
     private readonly categoryChanges: Repository<GeneticCategoryChangeOrmEntity>,
   ) {}
+
+  /**
+   * Filtros de edad con la misma referencia que `animalAge`: hoy si está en la cabaña, la fecha
+   * de salida si salió. "N meses cumplidos" equivale a `nacimiento + N meses <= referencia`
+   * (PostgreSQL lleva el 31/01 + 1 mes al último día de febrero, como `completedMonths`).
+   */
+  private applyAgeFilters(
+    query: SelectQueryBuilder<AnimalOrmEntity>,
+    filters: AnimalFilters,
+  ): void {
+    const { ageStage, minAgeMonths, maxAgeMonths } = filters;
+    if (!ageStage && minAgeMonths === undefined && maxAgeMonths === undefined) {
+      return;
+    }
+    const birth = '"animal"."birth_date"';
+    const ref = `(CASE WHEN "animal"."status" = :ageAlive THEN CAST(:ageToday AS date) ELSE "animal"."status_date" END)`;
+    query.andWhere(
+      `NOT "animal"."is_external" AND ${birth} IS NOT NULL AND ${ref} IS NOT NULL AND ${ref} >= ${birth}`,
+      { ageAlive: AnimalStatus.ALIVE, ageToday: toDateOnly(new Date()) },
+    );
+
+    const atLeast = (months: number, param: string) =>
+      query.andWhere(
+        `${birth} + make_interval(months => CAST(:${param} AS int)) <= ${ref}`,
+        { [param]: months },
+      );
+    // Hasta `months` incluido: todavía no cumplió months + 1.
+    const atMost = (months: number, param: string) =>
+      query.andWhere(
+        `${birth} + make_interval(months => CAST(:${param} AS int)) > ${ref}`,
+        { [param]: months + 1 },
+      );
+
+    if (minAgeMonths !== undefined) atLeast(minAgeMonths, 'minAgeMonths');
+    if (maxAgeMonths !== undefined) atMost(maxAgeMonths, 'maxAgeMonths');
+    if (ageStage) {
+      const range = stageMonthRange(ageStage);
+      if (range.fromMonths > 0) atLeast(range.fromMonths, 'stageFromMonths');
+      if (range.toMonths !== null) atMost(range.toMonths, 'stageToMonths');
+      // Recién nacido y lactante se separan por días.
+      if (ageStage === AgeStage.NEWBORN || ageStage === AgeStage.SUCKLING) {
+        query.andWhere(
+          `${ref} - ${birth} ${ageStage === AgeStage.NEWBORN ? '<=' : '>'} :newbornMaxDays`,
+          { newbornMaxDays: NEWBORN_MAX_DAYS },
+        );
+      }
+    }
+  }
 
   async findById(id: string): Promise<Animal | null> {
     const entity = await this.baseQuery()
@@ -95,6 +155,7 @@ export class AnimalTypeormRepository implements IAnimalRepository {
         `${filters.unplaced ? 'NOT ' : ''}EXISTS (${OPEN_MOVEMENT})`,
       );
     }
+    this.applyAgeFilters(query, filters);
     if (filters.parentId) {
       query.andWhere('(dam.id = :parentId OR sire.id = :parentId)', {
         parentId: filters.parentId,
@@ -137,32 +198,13 @@ export class AnimalTypeormRepository implements IAnimalRepository {
     categoryChange?: GeneticCategoryChange,
     options: SaveAnimalOptions = {},
   ): Promise<void> {
-    const sync = options.syncHistoricalBirth;
-    const damDeath = options.syncDamDeath;
-    const placement = options.syncPlacement;
-    if (!categoryChange && !sync && !damDeath && !placement) {
+    if (!categoryChange && Object.keys(options).length === 0) {
       await this.repository.save(AnimalMapper.toOrm(animal));
       return;
     }
-    await this.repository.manager.transaction(async (manager) => {
-      await manager.save(AnimalMapper.toOrm(animal));
-      if (categoryChange) {
-        await manager.save(GeneticCategoryChangeMapper.toOrm(categoryChange));
-      }
-      if (sync) {
-        await syncHistoricalBirth(manager, animal.getId(), sync.actorId);
-      }
-      if (damDeath) {
-        await syncDamDeath(manager, animal.getId(), damDeath.actorId);
-      }
-      if (placement) {
-        await syncPlacementWithStatus(
-          manager,
-          animal.getId(),
-          placement.actorId,
-        );
-      }
-    });
+    await this.repository.manager.transaction((manager) =>
+      persistAnimal(manager, animal, categoryChange, options),
+    );
   }
 
   async assignCertificateNumber(
@@ -206,8 +248,11 @@ export class AnimalTypeormRepository implements IAnimalRepository {
   }
 
   async softDelete(id: string, actorId: string): Promise<void> {
-    await this.repository.update({ id }, { updatedBy: actorId });
-    await this.repository.softDelete({ id });
+    await this.repository.manager.transaction(async (manager) => {
+      await manager.update(AnimalOrmEntity, { id }, { updatedBy: actorId });
+      await manager.softDelete(AnimalOrmEntity, { id });
+      await syncSalesWithAnimal(manager, id, actorId);
+    });
   }
 
   async getOffspringStats(id: string): Promise<OffspringStats> {
@@ -315,6 +360,35 @@ export class AnimalTypeormRepository implements IAnimalRepository {
       .leftJoinAndSelect('animal.color', 'color')
       .leftJoinAndSelect('animal.dam', 'dam')
       .leftJoinAndSelect('animal.sire', 'sire');
+  }
+}
+
+/**
+ * Guarda el animal y lo que depende de su estado con el `manager` recibido.
+ * El módulo de ventas la usa dentro de su propia transacción.
+ */
+export async function persistAnimal(
+  manager: EntityManager,
+  animal: Animal,
+  categoryChange?: GeneticCategoryChange,
+  options: SaveAnimalOptions = {},
+): Promise<void> {
+  const id = animal.getId();
+  await manager.save(AnimalMapper.toOrm(animal));
+  if (categoryChange) {
+    await manager.save(GeneticCategoryChangeMapper.toOrm(categoryChange));
+  }
+  if (options.syncHistoricalBirth) {
+    await syncHistoricalBirth(manager, id, options.syncHistoricalBirth.actorId);
+  }
+  if (options.syncDamDeath) {
+    await syncDamDeath(manager, id, options.syncDamDeath.actorId);
+  }
+  if (options.syncPlacement) {
+    await syncPlacementWithStatus(manager, id, options.syncPlacement.actorId);
+  }
+  if (options.syncSales) {
+    await syncSalesWithAnimal(manager, id, options.syncSales.actorId);
   }
 }
 

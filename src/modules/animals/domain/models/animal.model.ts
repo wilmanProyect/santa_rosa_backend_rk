@@ -14,6 +14,7 @@ import {
 import { Breed } from './breed.model';
 import { AnimalColor } from './animal-color.model';
 import { AnimalParent } from './animal-parent';
+import { Currency } from '@modules/exchange-rates/domain/currency';
 
 /** Datos del animal que se pueden editar libremente (sujetos a las reglas del dominio). */
 export interface AnimalData {
@@ -52,10 +53,13 @@ export interface AnimalData {
   notes: string | null;
 
   /**
-   * Valorización del animal en bolivianos (Bs). Dato reservado: solo lo ven y
-   * lo cargan los usuarios con los permisos de precio. Los externos no tienen.
+   * Valorización del animal, en la moneda de priceCurrency. Dato reservado:
+   * solo lo ven y lo cargan los usuarios con los permisos de precio. Los
+   * externos no tienen.
    */
   price: number | null;
+  /** Bs o dólares. Sin precio vuelve a Bs. */
+  priceCurrency: Currency;
 }
 
 export interface AnimalProps extends AnimalData {
@@ -144,6 +148,7 @@ export class Animal {
       sourceFarm: null,
       notes: null,
       price: null,
+      priceCurrency: Currency.BOB,
       status: AnimalStatus.ALIVE,
       statusDate: null,
       statusReason: null,
@@ -272,6 +277,10 @@ export class Animal {
     return this.props.price;
   }
 
+  public getPriceCurrency(): Currency {
+    return this.props.priceCurrency;
+  }
+
   public getAudit(): AuditInfo {
     return this.props.audit;
   }
@@ -341,6 +350,19 @@ export class Animal {
     }
     if (changes.notes !== undefined) p.notes = optionalText(changes.notes);
     if (changes.price !== undefined) p.price = changes.price;
+    if (
+      changes.priceCurrency !== undefined &&
+      changes.priceCurrency !== p.priceCurrency
+    ) {
+      // El monto no se convierte solo: 2.500 Bs no son 2.500 dólares.
+      if (changes.price === undefined && p.price !== null) {
+        throw new DomainError(
+          'Para cambiar la moneda del precio indique también el precio en la nueva moneda',
+        );
+      }
+      p.priceCurrency = changes.priceCurrency;
+    }
+    if (p.price === null) p.priceCurrency = Currency.BOB;
 
     this.assertInvariants(now);
   }

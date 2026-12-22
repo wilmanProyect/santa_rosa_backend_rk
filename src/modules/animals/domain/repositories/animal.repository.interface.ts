@@ -8,6 +8,7 @@ import {
   Sex,
   Species,
 } from '../enums/animal.enums';
+import type { AgeStage } from '../animal-age';
 
 export interface AnimalFilters {
   /** Busca en arete, nombre, registro ABSID y registro externo. */
@@ -30,6 +31,15 @@ export interface AnimalFilters {
   groupId?: string;
   /** true: sin ubicación ni lote; false: con alguno de los dos. */
   unplaced?: boolean;
+  /**
+   * Edad como en la ficha: a hoy si está en la cabaña, a la fecha de salida si salió. Sin fecha
+   * de nacimiento (o de salida) el animal no entra en ningún filtro de edad.
+   */
+  ageStage?: AgeStage;
+  /** Meses cumplidos, mínimo (incluido). */
+  minAgeMonths?: number;
+  /** Meses cumplidos, máximo (incluido): 12 abarca hasta el día antes de cumplir 13. */
+  maxAgeMonths?: number;
 }
 
 /** Otro animal que ya usa el arete o el registro ABSID indicado. */
@@ -82,6 +92,11 @@ export interface SaveAnimalOptions {
    * cabaña, corrige su fecha de cierre o lo reabre si se anuló la salida.
    */
   syncPlacement?: { actorId: string };
+  /**
+   * Cierra la oferta y la reserva del animal si salió de la cabaña. Rechaza
+   * (409) un estado que contradiga la venta en la que figura.
+   */
+  syncSales?: { actorId: string };
 }
 
 export interface IAnimalRepository {
@@ -109,6 +124,7 @@ export interface IAnimalRepository {
   findGeneticCategoryHistory(
     animalId: string,
   ): Promise<GeneticCategoryChange[]>;
+  /** Cierra también su oferta y su reserva; si figura en una venta, 409. */
   softDelete(id: string, actorId: string): Promise<void>;
   getOffspringStats(id: string): Promise<OffspringStats>;
   /** Montas y partos (módulo de reproducción) en los que es madre o padre. */

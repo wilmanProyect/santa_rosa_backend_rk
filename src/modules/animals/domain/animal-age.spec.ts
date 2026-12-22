@@ -2,8 +2,10 @@ import {
   AgeStage,
   ExpectedDentition,
   ShowCategory,
+  AGE_STAGES_IN_ORDER,
   classifyAge,
   completedMonths,
+  stageMonthRange,
 } from './animal-age';
 
 describe('completedMonths', () => {
@@ -80,5 +82,54 @@ describe('classifyAge', () => {
       showSubcategory: { fromMonths: 37, toMonths: null },
       expectedDentition: ExpectedDentition.FULL_MOUTH_WORN,
     });
+  });
+});
+
+describe('stageMonthRange', () => {
+  it('da los meses de cada etapa (recría une futuro menor y mayor)', () => {
+    expect(stageMonthRange(AgeStage.NEWBORN)).toEqual({
+      fromMonths: 0,
+      toMonths: 0,
+    });
+    expect(stageMonthRange(AgeStage.SUCKLING)).toEqual({
+      fromMonths: 0,
+      toMonths: 2,
+    });
+    expect(stageMonthRange(AgeStage.WEANED)).toEqual({
+      fromMonths: 3,
+      toMonths: 5,
+    });
+    expect(stageMonthRange(AgeStage.REARING)).toEqual({
+      fromMonths: 6,
+      toMonths: 12,
+    });
+    expect(stageMonthRange(AgeStage.SENIOR)).toEqual({
+      fromMonths: 37,
+      toMonths: null,
+    });
+  });
+
+  it('coincide con classifyAge en cada mes (el filtro del listado usa estos rangos)', () => {
+    const birth = '2024-01-10';
+    for (let months = 1; months <= 60; months++) {
+      const at = `${2024 + Math.floor(months / 12)}-${String((months % 12) + 1).padStart(2, '0')}-10`;
+      const age = classifyAge(birth, at)!;
+      expect(age.ageMonths).toBe(months);
+      const range = stageMonthRange(age.stage);
+      expect(months).toBeGreaterThanOrEqual(range.fromMonths);
+      if (range.toMonths !== null)
+        expect(months).toBeLessThanOrEqual(range.toMonths);
+      // Ninguna otra etapa abarca ese mes.
+      const others = AGE_STAGES_IN_ORDER.filter(
+        (s) => s !== age.stage && s !== AgeStage.NEWBORN,
+      ).filter((s) => {
+        const r = stageMonthRange(s);
+        return (
+          months >= r.fromMonths &&
+          (r.toMonths === null || months <= r.toMonths)
+        );
+      });
+      expect(others).toEqual([]);
+    }
   });
 });

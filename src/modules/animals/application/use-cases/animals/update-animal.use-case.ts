@@ -103,6 +103,7 @@ export class UpdateAnimalUseCase {
         sourceFarm: dto.sourceFarm,
         notes: dto.notes,
         price: dto.price,
+        priceCurrency: dto.priceCurrency,
       },
       new Date(),
     );

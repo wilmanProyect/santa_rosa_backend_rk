@@ -9,13 +9,19 @@ import type { AnimalWithdrawal } from '../../application/use-cases/health/health
 import type { NameMatch } from '../../domain/repositories/animal.repository.interface';
 import type { AgeClassification } from '../../domain/animal-age';
 import type { GrowthProfile } from '../../domain/growth';
+import { convert, Currency } from '@modules/exchange-rates/domain/currency';
+
+/** Para mostrar el precio: el último tipo de cambio (null si no hay ninguno). */
+export interface PriceContext {
+  rate: { date: string; rate: number } | null;
+}
 
 export interface AnimalDetailExtras {
   primaryPhoto?: PrimaryPhotoSummary | null;
   weights?: WeightSummary;
   withdrawal?: AnimalWithdrawal;
-  /** El usuario puede ver el precio (si no, el campo no se incluye). */
-  showPrice?: boolean;
+  /** El usuario puede ver el precio (si no, los campos no se incluyen). */
+  price?: PriceContext | null;
   /** Otros animales de la misma especie con el mismo nombre. */
   nameDuplicates?: NameMatch[];
   /** Edad, etapa y categoría de pista (hoy, o a la fecha de salida). */
@@ -31,7 +37,8 @@ export class AnimalPresenter {
   static toSummary(
     animal: Animal,
     primaryPhoto: PrimaryPhotoSummary | null = null,
-    showPrice = false,
+    /** null: el usuario no ve el precio. */
+    price: PriceContext | null = null,
     /** Solo en el listado y la ficha: undefined lo omite de la respuesta. */
     placement?: CurrentPlacement | null,
   ) {
@@ -54,7 +61,7 @@ export class AnimalPresenter {
       sire: this.parent(animal.getSire()),
       primaryPhoto,
       // Dato reservado: sin el permiso, el campo no aparece en la respuesta.
-      ...(showPrice ? { price: animal.getPrice() } : {}),
+      ...(price ? this.price(animal, price) : {}),
       // Ubicación y lote actuales; null: sin ubicar.
       ...(placement !== undefined ? { placement } : {}),
     };
@@ -69,7 +76,7 @@ export class AnimalPresenter {
       ...this.toSummary(
         animal,
         primaryPhoto,
-        extras.showPrice === true,
+        extras.price ?? null,
         extras.placement ?? null,
       ),
       absidCertificateCode: animal.getAbsidCertificateCode(),
@@ -108,6 +115,27 @@ export class AnimalPresenter {
       createdBy: audit.createdBy,
       updatedAt: audit.updatedAt,
       updatedBy: audit.updatedBy,
+    };
+  }
+
+  /**
+   * Precio en su moneda y su equivalente en Bs. Un precio en dólares se
+   * convierte con el último tipo de cambio (priceBs es null si no hay ninguno).
+   */
+  private static price(animal: Animal, { rate }: PriceContext) {
+    const price = animal.getPrice();
+    const priceCurrency = animal.getPriceCurrency();
+    const inDollars = price !== null && priceCurrency === Currency.USD;
+    return {
+      price,
+      priceCurrency,
+      priceBs: inDollars
+        ? rate
+          ? convert(price, Currency.USD, Currency.BOB, rate.rate)
+          : null
+        : price,
+      // Tipo de cambio usado para priceBs (solo en precios en dólares).
+      priceRate: inDollars ? rate : null,
     };
   }
 

@@ -10,6 +10,7 @@ import {
 import { AuditableOrmEntity } from '@shared/infrastructure/persistence/audit-columns';
 import { sqlIn } from '@shared/infrastructure/persistence/sql-in';
 import { numericTransformer } from '@shared/infrastructure/persistence/numeric.transformer';
+import { Currency } from '@modules/exchange-rates/domain/currency';
 import {
   AnimalStatus,
   DeathCause,
@@ -114,6 +115,7 @@ const BORN_ON_FARM = `'${EntryOrigin.BORN_ON_FARM}'`;
   'CHK_animals_price',
   `"price" IS NULL OR ("price" >= 0 AND NOT "is_external")`,
 )
+@Check('CHK_animals_price_currency', `"price_currency" IN ('BOB', 'USD')`)
 export class AnimalOrmEntity extends AuditableOrmEntity {
   @PrimaryColumn('uuid')
   id: string;
@@ -297,7 +299,7 @@ export class AnimalOrmEntity extends AuditableOrmEntity {
   @Column({ type: 'varchar', length: 1000, nullable: true })
   notes: string | null;
 
-  /** Valorización en bolivianos (Bs). Reservado a los permisos de precio. */
+  /** Valorización, en la moneda de price_currency. Reservado a los permisos de precio. */
   @Column({
     type: 'numeric',
     precision: 12,
@@ -306,4 +308,12 @@ export class AnimalOrmEntity extends AuditableOrmEntity {
     transformer: numericTransformer,
   })
   price: number | null;
+
+  @Column({
+    name: 'price_currency',
+    type: 'varchar',
+    length: 3,
+    default: Currency.BOB,
+  })
+  priceCurrency: Currency;
 }

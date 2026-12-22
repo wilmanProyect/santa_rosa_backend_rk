@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { StorageModule } from '@shared/infrastructure/storage/storage.module';
 import { ImagesModule } from '@shared/infrastructure/images/images.module';
 import { VeterinaryModule } from '@modules/veterinary/veterinary.module';
+import { ExchangeRatesModule } from '@modules/exchange-rates/exchange-rates.module';
 import { UsersModule } from '@modules/users/users.module';
 import { GenerateAnimalCertificateUseCase } from './application/use-cases/animals/generate-animal-certificate.use-case';
 import { ANIMAL_CERTIFICATE_RENDERER } from './application/ports/animal-certificate-renderer.interface';
@@ -86,6 +87,7 @@ import { AnimalController } from './infrastructure/controllers/animal.controller
     StorageModule,
     ImagesModule,
     VeterinaryModule,
+    ExchangeRatesModule,
     UsersModule,
   ],
   controllers: [
@@ -165,6 +167,8 @@ import { AnimalController } from './infrastructure/controllers/animal.controller
     AnimalIdentifierService,
     WeighingService,
     HealthRecordService,
+    AnimalPhotoUrlService,
+    ANIMAL_PHOTO_REPOSITORY,
   ],
 })
 export class AnimalsModule {}

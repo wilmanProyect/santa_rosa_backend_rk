@@ -1,5 +1,6 @@
 import { DomainError } from '@shared/domain/errors/domain.error';
 import { Animal } from './animal.model';
+import { Currency } from '@modules/exchange-rates/domain/currency';
 import { Breed } from './breed.model';
 import {
   AnimalStatus,
@@ -152,6 +153,38 @@ describe('Animal', () => {
       expect(() =>
         buildAnimal({ isExternal: true, sex: Sex.MALE, price: 100 }),
       ).toThrow('no tiene precio');
+    });
+
+    it('va en Bs salvo que se indique dólares', () => {
+      expect(buildAnimal({ price: 2500 }).getPriceCurrency()).toBe(
+        Currency.BOB,
+      );
+      const animal = buildAnimal({ price: 800, priceCurrency: Currency.USD });
+      expect(animal.getPriceCurrency()).toBe(Currency.USD);
+      animal.update({ notes: 'sin tocar el precio' }, NOW);
+      expect(animal.getPriceCurrency()).toBe(Currency.USD);
+      animal.update({ price: 5600, priceCurrency: Currency.BOB }, NOW);
+      expect(animal.getPrice()).toBe(5600);
+      expect(animal.getPriceCurrency()).toBe(Currency.BOB);
+    });
+
+    it('cambiar la moneda exige el precio en la nueva moneda', () => {
+      const animal = buildAnimal({ price: 2500 });
+      expect(() => animal.update({ priceCurrency: Currency.USD }, NOW)).toThrow(
+        'indique también el precio',
+      );
+      expect(animal.getPriceCurrency()).toBe(Currency.BOB);
+      // Misma moneda o sin precio: no hay nada que convertir.
+      animal.update({ priceCurrency: Currency.BOB }, NOW);
+      const empty = buildAnimal();
+      empty.update({ priceCurrency: Currency.USD }, NOW);
+      expect(empty.getPriceCurrency()).toBe(Currency.BOB);
+    });
+
+    it('al quitar el precio la moneda vuelve a Bs', () => {
+      const animal = buildAnimal({ price: 800, priceCurrency: Currency.USD });
+      animal.update({ price: null }, NOW);
+      expect(animal.getPriceCurrency()).toBe(Currency.BOB);
     });
   });
 

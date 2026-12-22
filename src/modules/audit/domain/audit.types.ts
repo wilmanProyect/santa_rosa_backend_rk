@@ -30,6 +30,14 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   locations: 'Ubicación',
   animal_groups: 'Lote de manejo',
   animal_movements: 'Movimiento de ubicación o lote',
+  customers: 'Cliente',
+  sellers: 'Vendedor',
+  sale_offers: 'Oferta de venta',
+  animal_reservations: 'Reserva',
+  sales: 'Venta',
+  sale_lines: 'Animal vendido',
+  sale_payments: 'Pago de venta',
+  exchange_rates: 'Tipo de cambio',
   areas: 'Área',
   breeds: 'Raza',
   animal_colors: 'Color',
@@ -104,6 +112,9 @@ export interface AuditRef {
     | 'product'
     | 'role'
     | 'permission'
-    | 'user';
+    | 'user'
+    | 'customer'
+    | 'seller'
+    | 'sale';
   label: string;
 }

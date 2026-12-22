@@ -65,6 +65,14 @@ export const PERMISSIONS = {
 
   INDICATORS_READ: 'indicators:read',
 
+  CUSTOMERS_MANAGE: 'customers:manage',
+  SALES_READ: 'sales:read',
+  SALES_CREATE: 'sales:create',
+  SALES_CANCEL: 'sales:cancel',
+  SALES_COLLECT: 'sales:collect',
+  SALES_COMMISSIONS: 'sales:commissions',
+  EXCHANGE_RATES_MANAGE: 'exchange-rates:manage',
+
   BACKUPS_CREATE: 'backups:create',
   BACKUPS_RESTORE: 'backups:restore',
 
@@ -333,6 +341,48 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     module: 'Indicadores',
     description:
       'Ver el tablero de indicadores: rebaño, evolución del inventario, crecimiento y mortalidad (los costos sanitarios exigen además health:read)',
+  },
+
+  {
+    code: PERMISSIONS.SALES_READ,
+    module: 'Comercialización',
+    description:
+      'Ver clientes, animales en oferta, reservas y ventas (los montos, el catálogo con precios, los recibos y los reportes exigen además animals:read-price)',
+  },
+  {
+    code: PERMISSIONS.CUSTOMERS_MANAGE,
+    module: 'Comercialización',
+    description: 'Crear, editar y eliminar clientes',
+  },
+  {
+    code: PERMISSIONS.SALES_CREATE,
+    module: 'Comercialización',
+    description:
+      'Poner animales en oferta, reservarlos y registrar ventas (la oferta y la venta exigen además animals:read-price)',
+  },
+  {
+    code: PERMISSIONS.SALES_CANCEL,
+    module: 'Comercialización',
+    description:
+      'Anular una venta con motivo: sus animales vuelven al inventario',
+  },
+  {
+    code: PERMISSIONS.SALES_COLLECT,
+    module: 'Comercialización',
+    description:
+      'Registrar y anular pagos de una venta (exige además animals:read-price)',
+  },
+  {
+    code: PERMISSIONS.SALES_COMMISSIONS,
+    module: 'Comercialización',
+    description:
+      'Administrar vendedores, ver sus comisiones y marcarlas como pagadas (los montos exigen además animals:read-price)',
+  },
+  {
+    code: PERMISSIONS.EXCHANGE_RATES_MANAGE,
+    module: 'Comercialización',
+    description:
+      'Registrar y corregir el tipo de cambio diario del dólar (consultarlo no pide permiso)',
   },
 
   {

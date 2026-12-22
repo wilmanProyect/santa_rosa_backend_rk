@@ -39,6 +39,7 @@ export class AnimalMapper {
       deathCause: ormEntity.deathCause,
       notes: ormEntity.notes,
       price: ormEntity.price,
+      priceCurrency: ormEntity.priceCurrency,
       audit: {
         createdAt: ormEntity.createdAt,
         createdBy: ormEntity.createdBy,
@@ -86,6 +87,7 @@ export class AnimalMapper {
     ormEntity.deathCause = domainModel.getDeathCause();
     ormEntity.notes = domainModel.getNotes();
     ormEntity.price = domainModel.getPrice();
+    ormEntity.priceCurrency = domainModel.getPriceCurrency();
     ormEntity.createdBy = audit.createdBy;
     ormEntity.updatedBy = audit.updatedBy;
     return ormEntity;

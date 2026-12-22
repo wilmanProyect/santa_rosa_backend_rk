@@ -13,6 +13,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { MAX_ANIMAL_PRICE } from '../../domain/models/animal.model';
+import { Currency } from '@modules/exchange-rates/domain/currency';
 import {
   EntryOrigin,
   GeneticCategory,
@@ -154,7 +155,7 @@ export class UpdateAnimalDto {
     example: 2500,
     nullable: true,
     description:
-      'Precio (valorización) en Bs; null lo quita. Requiere el permiso animals:set-price.',
+      'Precio (valorización) en la moneda de priceCurrency; null lo quita. Requiere el permiso animals:set-price.',
   })
   @ValidateIf(notNull)
   @IsNumber({ maxDecimalPlaces: 2 })
@@ -162,4 +163,13 @@ export class UpdateAnimalDto {
   @Max(MAX_ANIMAL_PRICE)
   @IsOptional()
   price?: number | null;
+
+  @ApiPropertyOptional({
+    enum: Currency,
+    description:
+      'Moneda del precio. Al cambiarla hay que enviar también price (no se convierte solo). Requiere el permiso animals:set-price.',
+  })
+  @IsEnum(Currency)
+  @IsOptional()
+  priceCurrency?: Currency;
 }

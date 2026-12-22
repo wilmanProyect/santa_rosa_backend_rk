@@ -165,9 +165,11 @@ export class XlsxExportBuilder {
           { header: 'Observaciones', key: 'notes', width: 30 },
           ...(showPrice
             ? [
+                { header: 'Precio', key: 'price', kind: 'money' as const },
+                { header: 'Moneda', key: 'price_currency', width: 8 },
                 {
                   header: 'Precio (Bs)',
-                  key: 'price',
+                  key: 'price_bs',
                   kind: 'money' as const,
                 },
               ]

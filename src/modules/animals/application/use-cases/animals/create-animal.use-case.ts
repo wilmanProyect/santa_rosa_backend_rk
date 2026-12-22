@@ -3,6 +3,7 @@ import { ANIMAL_REPOSITORY } from '../../../domain/repositories/animal.repositor
 import type { IAnimalRepository } from '../../../domain/repositories/animal.repository.interface';
 import { Animal } from '../../../domain/models/animal.model';
 import { CreateAnimalDto } from '../../dtos/create-animal.dto';
+import { Currency } from '@modules/exchange-rates/domain/currency';
 import {
   GeneticCategoryChangeKind,
   newGeneticCategoryChange,
@@ -54,6 +55,7 @@ export class CreateAnimalUseCase {
       sourceFarm: dto.sourceFarm ?? null,
       notes: dto.notes ?? null,
       price: dto.price ?? null,
+      priceCurrency: dto.priceCurrency ?? Currency.BOB,
       createdBy: actorId,
       now: new Date(),
     });

@@ -12,6 +12,7 @@ import {
   Min,
 } from 'class-validator';
 import { MAX_ANIMAL_PRICE } from '../../domain/models/animal.model';
+import { Currency } from '@modules/exchange-rates/domain/currency';
 import {
   EntryOrigin,
   GeneticCategory,
@@ -165,11 +166,21 @@ export class CreateAnimalDto {
   @ApiPropertyOptional({
     example: 2500,
     description:
-      'Precio (valorización) en Bs, hasta 2 decimales. Requiere el permiso animals:set-price. No aplica a animales externos.',
+      'Precio (valorización), hasta 2 decimales, en la moneda de priceCurrency. Requiere el permiso animals:set-price. No aplica a animales externos.',
   })
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(MAX_ANIMAL_PRICE)
   @IsOptional()
   price?: number;
+
+  @ApiPropertyOptional({
+    enum: Currency,
+    default: Currency.BOB,
+    description:
+      'Moneda del precio. Solo junto con price. Requiere el permiso animals:set-price.',
+  })
+  @IsEnum(Currency)
+  @IsOptional()
+  priceCurrency?: Currency;
 }

@@ -33,12 +33,34 @@ export class ChangeAnimalStatusUseCase {
     private readonly getAnimalUseCase: GetAnimalUseCase,
   ) {}
 
+  async execute(
+    actor: { id: string; permissions: string[] },
+    id: string,
+    dto: ChangeAnimalStatusDto,
+  ): Promise<StatusChangeResult> {
+    const result = await this.prepare(actor, id, dto);
+    // En la misma transacción: si es una hembra que muere con una monta
+    // abierta, la monta se cierra como "madre muerta"; si sale de la cabaña,
+    // se cierran su movimiento (ubicación y lote), su oferta y su reserva. La
+    // monta y el movimiento se revierten si se anula la salida. Si el animal
+    // está en una venta, el cambio se rechaza: hay que anular la venta.
+    await this.animalRepository.save(result.animal, undefined, {
+      syncDamDeath: { actorId: actor.id },
+      syncPlacement: { actorId: actor.id },
+      syncSales: { actorId: actor.id },
+    });
+    return result;
+  }
+
   /**
+   * Valida el cambio de estado y lo aplica al animal, sin guardarlo. Lo usa
+   * también el módulo de ventas, que guarda los animales junto con la venta.
+   *
    * Período de retiro (residuos de medicamentos en la carne):
    *  - Faena: se bloquea, salvo que un usuario con permiso la autorice con motivo.
    *  - Venta: se permite, con un aviso (puede venderse en pie para reproducción).
    */
-  async execute(
+  async prepare(
     actor: { id: string; permissions: string[] },
     id: string,
     dto: ChangeAnimalStatusDto,
@@ -98,14 +120,6 @@ export class ChangeAnimalStatusUseCase {
     );
 
     animal.markUpdatedBy(actor.id);
-    // En la misma transacción: si es una hembra que muere con una monta
-    // abierta, la monta se cierra como "madre muerta"; y si sale de la
-    // cabaña, se cierra su movimiento (ubicación y lote). Ambos se revierten
-    // si se anula la salida.
-    await this.animalRepository.save(animal, undefined, {
-      syncDamDeath: { actorId: actor.id },
-      syncPlacement: { actorId: actor.id },
-    });
     return { animal, warnings };
   }
 }

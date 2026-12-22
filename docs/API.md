@@ -37,6 +37,7 @@ Salvo los marcados como **Público**, todos los endpoints exigen un access token
 - [Registro de actividad](#registro-de-actividad)
 - [Exportación a Excel](#exportación-a-excel)
 - [Ubicaciones y lotes](#ubicaciones-y-lotes)
+- [Comercialización](#comercialización)
 - [Indicadores](#indicadores)
 - [Sistema](#sistema)
 - [Modelos de respuesta](#modelos-de-respuesta)
@@ -175,6 +176,13 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `locations:manage` | Ubicaciones y lotes | Crear, editar, desactivar y eliminar ubicaciones (corrales, potreros) |
 | `animal-groups:manage` | Ubicaciones y lotes | Crear, editar, cerrar y eliminar lotes de manejo |
 | `animals:move` | Ubicaciones y lotes | Mover animales entre ubicaciones y lotes, y deshacer un movimiento |
+| `sales:read` | Comercialización | Ver clientes, animales en oferta, reservas y ventas (los montos, los recibos y los reportes exigen además `animals:read-price`) |
+| `customers:manage` | Comercialización | Crear, editar y eliminar clientes |
+| `sales:create` | Comercialización | Poner animales en oferta, reservarlos y registrar ventas (la oferta y la venta exigen además `animals:read-price`) |
+| `sales:cancel` | Comercialización | Anular una venta con motivo: sus animales vuelven al inventario |
+| `sales:collect` | Comercialización | Registrar y anular pagos (exige además `animals:read-price`) |
+| `sales:commissions` | Comercialización | Administrar vendedores, ver sus comisiones y marcarlas como pagadas (los montos exigen además `animals:read-price`) |
+| `exchange-rates:manage` | Comercialización | Registrar, corregir y quitar el tipo de cambio diario del dólar (consultarlo no pide permiso) |
 | `indicators:read` | Indicadores | Ver el tablero de indicadores: rebaño, evolución del inventario, crecimiento y mortalidad (los costos sanitarios exigen además `health:read`) |
 | `notifications:settings` | Sistema | Configurar los controles (meses entre controles de peso y sanitarios, edad de destete) y la revisión diaria de avisos |
 
@@ -211,6 +219,42 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `POST` | [`/movements`](#post-movements) | `animals:move` |
 | `GET` | [`/animals/:animalId/movements`](#get-animalsanimalidmovements) | `animals:read` |
 | `DELETE` | [`/animals/:animalId/movements/current`](#delete-animalsanimalidmovementscurrent) | `animals:move` |
+| `GET` | [`/exchange-rates`](#tipo-de-cambio-exchange-rates) | Autenticado |
+| `GET` | [`/exchange-rates/current`](#tipo-de-cambio-exchange-rates) | Autenticado |
+| `PUT` | [`/exchange-rates/:date`](#tipo-de-cambio-exchange-rates) | `exchange-rates:manage` |
+| `DELETE` | [`/exchange-rates/:date`](#tipo-de-cambio-exchange-rates) | `exchange-rates:manage` |
+| `GET` | [`/customers`](#clientes-customers) | `sales:read` |
+| `GET` | [`/customers/:id`](#clientes-customers) | `sales:read` |
+| `POST` | [`/customers`](#clientes-customers) | `customers:manage` |
+| `PATCH` | [`/customers/:id`](#clientes-customers) | `customers:manage` |
+| `DELETE` | [`/customers/:id`](#clientes-customers) | `customers:manage` |
+| `GET` | [`/sellers`](#vendedores-sellers) | `sales:read` |
+| `POST` | [`/sellers`](#vendedores-sellers) | `sales:commissions` |
+| `PATCH` | [`/sellers/:id`](#vendedores-sellers) | `sales:commissions` |
+| `DELETE` | [`/sellers/:id`](#vendedores-sellers) | `sales:commissions` |
+| `GET` | [`/sale-offers`](#get-sale-offers) | `sales:read` |
+| `GET` | [`/sale-offers/catalog.pdf`](#get-sale-offerscatalogpdf) | `sales:read` (con precios, + `animals:read-price`) |
+| `GET` | [`/sale-offers/:id`](#get-sale-offers) | `sales:read` |
+| `POST` | [`/sale-offers`](#post-sale-offers) | `sales:create` + `animals:read-price` |
+| `PATCH` | [`/sale-offers/:id`](#post-sale-offers) | `sales:create` + `animals:read-price` |
+| `POST` | [`/sale-offers/:id/withdraw`](#post-sale-offers) | `sales:create` |
+| `GET` | [`/reservations`](#reservas-reservations) | `sales:read` |
+| `POST` | [`/reservations`](#reservas-reservations) | `sales:create` |
+| `PATCH` | [`/reservations/:id`](#reservas-reservations) | `sales:create` |
+| `POST` | [`/reservations/:id/cancel`](#reservas-reservations) | `sales:create` |
+| `GET` | [`/sales`](#get-sales) | `sales:read` |
+| `GET` | [`/sales/:id`](#get-salesid) | `sales:read` |
+| `POST` | [`/sales`](#post-sales) | `sales:create` + `animals:read-price` (con pago, + `sales:collect`) |
+| `PATCH` | [`/sales/:id`](#patch-salesid) | `sales:create` |
+| `POST` | [`/sales/:id/cancel`](#post-salesidcancel) | `sales:cancel` |
+| `POST` | [`/sales/:id/payments`](#pagos) | `sales:collect` + `animals:read-price` |
+| `POST` | [`/sales/:id/payments/:paymentId/void`](#pagos) | `sales:collect` + `animals:read-price` |
+| `GET` | [`/sales/:id/payments/:paymentId/receipt.pdf`](#pagos) | `sales:read` + `animals:read-price` |
+| `GET` | [`/sales/commissions`](#get-salescommissions) | `sales:commissions` + `animals:read-price` |
+| `POST` | [`/sales/:id/commission-payment`](#get-salescommissions) | `sales:commissions` + `animals:read-price` |
+| `DELETE` | [`/sales/:id/commission-payment`](#get-salescommissions) | `sales:commissions` + `animals:read-price` |
+| `GET` | [`/sales/report`](#get-salesreport) | `sales:read` + `animals:read-price` |
+| `GET` | [`/animals/:animalId/commercial`](#get-animalsanimalidcommercial) | `sales:read` |
 | `GET` | [`/indicators/herd`](#get-indicatorsherd) | `indicators:read` + `animals:read` |
 | `GET` | [`/indicators/inventory-flow`](#get-indicatorsinventory-flow) | `indicators:read` + `animals:read` |
 | `GET` | [`/indicators/growth`](#get-indicatorsgrowth) | `indicators:read` + `animals:read` |
@@ -831,7 +875,8 @@ Se guardan sin espacios alrededor y en mayúsculas.
 | `entryDate` | `YYYY-MM-DD` | Fecha de ingreso, si se conoce. No anterior al nacimiento. Prohibida si nació en la cabaña. |
 | `sourceFarm` | string | Cabaña de procedencia (o centro de semen, en externos). Máx. 150. Prohibida si nació en la cabaña. |
 | `notes` | string | Observaciones. Máx. 1000. |
-| `price` | number | Precio (valorización) en bolivianos, `>= 0`, hasta 2 decimales. **Requiere `animals:set-price`**: sin ese permiso, enviar el campo devuelve `403`. No aplica a animales externos. Ver [Precio del animal](#precio-del-animal). |
+| `price` | number | Precio (valorización), `>= 0`, hasta 2 decimales, en la moneda de `priceCurrency`. **Requiere `animals:set-price`**: sin ese permiso, enviar el campo devuelve `403`. No aplica a animales externos. Ver [Precio del animal](#precio-del-animal). |
+| `priceCurrency` | enum | `BOB` (por defecto) \| `USD`. Moneda de `price`. **Requiere `animals:set-price`**. |
 
 **\*** obligatorio.
 
@@ -893,11 +938,13 @@ Donante de semen (externo):
 
 ### Precio del animal
 
-Valorización del animal en bolivianos (Bs). Es un dato **reservado**:
+Valorización del animal, en bolivianos (`BOB`) o en dólares (`USD`). Es un dato **reservado**:
 
-- **Verlo:** `animals:read-price` (o `animals:set-price`). Sin permiso, el campo `price` **no aparece** en la respuesta (ni en el listado ni en la ficha). Si aparece con `null`, el usuario puede verlo pero el animal no tiene precio.
-- **Cargarlo:** `animals:set-price`, en `POST /animals` o `PATCH /animals/:id` (además de `animals:create` o `animals:update`). Enviar `price` (aunque sea `null`) sin el permiso devuelve `403` "No tiene permiso para asignar el precio del animal" y no se guarda nada.
-- `>= 0`, hasta 2 decimales, máx. 9 999 999 999,99. `null` lo quita. Los animales externos no tienen precio (`400`).
+- **Verlo:** `animals:read-price` (o `animals:set-price`). Sin permiso, los campos `price`, `priceCurrency`, `priceBs` y `priceRate` **no aparecen** en la respuesta (ni en el listado ni en la ficha). Si `price` aparece con `null`, el usuario puede verlo pero el animal no tiene precio.
+- **Cargarlo:** `animals:set-price`, en `POST /animals` o `PATCH /animals/:id` (además de `animals:create` o `animals:update`). Enviar `price` o `priceCurrency` (aunque sea `null`) sin el permiso devuelve `403` "No tiene permiso para asignar el precio del animal" y no se guarda nada.
+- `>= 0`, hasta 2 decimales, máx. 9 999 999 999,99. `null` lo quita (y la moneda vuelve a `BOB`). Los animales externos no tienen precio (`400`).
+- **Moneda:** `priceCurrency`, por defecto `BOB`. El monto no se convierte solo: para cambiar la moneda de un precio ya cargado envíe también `price` en la nueva moneda; si no, `400` "Para cambiar la moneda del precio indique también el precio en la nueva moneda".
+- **Equivalente en Bs:** la respuesta trae `priceBs`. En Bs es igual a `price`. En dólares se calcula con el **último** [tipo de cambio](#tipo-de-cambio-exchange-rates) registrado (`priceRate`: `{ "date", "rate" }`), así que cambia cuando se registra uno nuevo; es `null` si todavía no hay ninguno. No se guarda.
 - **Historial:** cada cambio queda en el [registro de actividad](#registro-de-actividad). Quien tiene `audit:read` pero no los permisos de precio ve que el precio cambió, con el valor `"[oculto]"`.
 - El rol Administrador tiene los dos permisos. Para otros roles hay que asignarlos.
 
@@ -919,6 +966,10 @@ Valorización del animal en bolivianos (Bs). Es un dato **reservado**:
 | `locationId` | uuid | Animales que **hoy** están en esa [ubicación](#ubicaciones-y-lotes). |
 | `groupId` | uuid | Animales que **hoy** están en ese lote. |
 | `unplaced` | `true` \| `false` | `true`: sin ubicación ni lote (para ubicarlos por primera vez). `false`: con alguno de los dos. |
+| `ageStage` | enum | Etapa por edad (`NEWBORN`, `SUCKLING`, `WEANED`, `REARING`, `YOUNG_ADULT`, `EARLY_ADULT`, `ADULT`, `SENIOR`; ver [Clasificación por edad](#clasificación-por-edad)). |
+
+**Edad en los filtros.** Se mide como en la ficha (`age`): a hoy si el animal está en la cabaña, a la fecha de salida si salió. Sin fecha de nacimiento (o de salida), el animal no aparece al filtrar por edad. Los externos nunca entran en estos filtros.
+| `minAgeMonths`, `maxAgeMonths` | int (0–600) | Edad en **meses cumplidos**, ambos incluidos: `maxAgeMonths=12` abarca hasta el día antes de cumplir 13. Mínimo mayor que máximo: `400`. |
 | `page`, `limit` | int | Paginación (por defecto 1 y 20, máx. 100). |
 
 **200 OK:** `{ items: AnimalResumen[], total, page, limit }`. Ver [AnimalResumen](#animalresumen).
@@ -952,7 +1003,7 @@ Incluye animales externos y de cualquier estado (vendidos, muertos...), no los e
 **Permiso:** `animals:update`. Solo cambian los campos enviados, con las mismas reglas que en el alta. Se valida el animal completo resultante.
 
 - Campos: `species`, `breedId`, `sex`, `entryOrigin`, `identifierException`. Poner `identifierException: false` borra el motivo y vuelve a validar que el arete y el ABSID no estén repetidos.
-- Anulables (envíe `null` para vaciarlos): `earTag`, `name`, `colorId`, `geneticCategory`, `absidRegistry`, `absidCertificateCode`, `externalRegistry`, `identifierExceptionReason`, `damId`, `sireId`, `birthDate`, `entryDate`, `sourceFarm`, `notes`, `price` (este último solo con `animals:set-price`; ver [Precio del animal](#precio-del-animal)). Vaciar un campo obligatorio, como el arete de un animal de la cabaña, devuelve `400`.
+- Anulables (envíe `null` para vaciarlos): `earTag`, `name`, `colorId`, `geneticCategory`, `absidRegistry`, `absidCertificateCode`, `externalRegistry`, `identifierExceptionReason`, `damId`, `sireId`, `birthDate`, `entryDate`, `sourceFarm`, `notes`, `price` (este último solo con `animals:set-price`; ver [Precio del animal](#precio-del-animal)). Con `animals:set-price` también se puede enviar `priceCurrency`. Vaciar un campo obligatorio, como el arete de un animal de la cabaña, devuelve `400`.
 - Si cambia `species`, envíe también un `breedId` de la nueva especie.
 - `isExternal` no se puede cambiar. El estado y el certificado tienen endpoints propios.
 - **Partos históricos:** si cambia la madre, el padre, la fecha de nacimiento, el origen o el sexo de una cría que nació en la cabaña, la API reubica la cría en el parto histórico de su madre y fecha (en la misma transacción):
@@ -970,7 +1021,7 @@ Incluye animales externos y de cualquier estado (vendidos, muertos...), no los e
 | Código | Causa |
 | --- | --- |
 | `400` | Regla de negocio violada, o la nueva fecha de nacimiento no es anterior a la de su cría más antigua. |
-| `403` | Se envió `price` sin el permiso `animals:set-price`. |
+| `403` | Se envió `price` o `priceCurrency` sin el permiso `animals:set-price`. |
 | `404` | Raza, color, madre o padre inexistente, o raza/color inactivo. |
 | `409` | La madre o el padre indicado es descendiente del animal (ciclo en la genealogía). |
 | `409` | Se intenta cambiar la especie o el sexo de un animal que ya tiene crías. |
@@ -999,6 +1050,7 @@ Incluye animales externos y de cualquier estado (vendidos, muertos...), no los e
 | Código | Causa |
 | --- | --- |
 | `409` | `code: "WITHDRAWAL_PERIOD"`: faena de un animal en período de retiro. La respuesta trae `withdrawal` (`endsOn`, `productName`, `appliedAt`). |
+| `409` | El animal figura en una [venta](#comercialización): anule la venta. |
 | `403` | `overrideWithdrawal` sin el permiso `health:override-withdrawal`. |
 
 ```json
@@ -1007,13 +1059,15 @@ Incluye animales externos y de cualquier estado (vendidos, muertos...), no los e
 
 **Ubicación y lote.** En la misma transacción, la salida **cierra el movimiento actual** del animal (su [ubicación y lote](#ubicaciones-y-lotes)) en la fecha de salida, con `closedByExit: true`. Si se corrige la fecha, se corrige el cierre; si se anula la salida (vuelve a `ALIVE`), el movimiento se reabre. Una salida con fecha anterior a su ingreso a la ubicación actual responde `400`.
 
+**Ventas.** Para vender use [`POST /sales`](#post-sales), que registra cliente, precio y pago y cambia el estado. Toda salida cierra la oferta y la reserva del animal.
+
 > **Datos históricos.** Los animales importados de la planilla pueden tener una salida sin fecha (`statusDate: null`) o una compra sin fecha de ingreso. La API exige la fecha en cada salida nueva.
 
 ### `DELETE /animals/:id`
 
 **Permiso:** `animals:delete`. Borrado lógico, **solo para registros cargados por error**. Para muertes, ventas, etc., use el [cambio de estado](#patch-animalsidstatus), que conserva la historia.
 
-Responde `204`. `409` si el animal tiene crías registradas o figura como madre o padre en montas o partos.
+Responde `204`. `409` si el animal tiene crías registradas o figura como madre o padre en montas o partos, o si está en una [venta](#comercialización) vigente. Cierra su oferta y su reserva.
 
 ### `PUT /animals/:id/certificate-file`
 
@@ -2201,7 +2255,7 @@ Cada alta, modificación y borrado de datos queda registrado con el usuario, la 
 
 - **Lo guarda la base de datos** (triggers de PostgreSQL), en la misma transacción que el cambio: si la operación falla, no queda registro. Cubre todos los endpoints, incluidos los que se agreguen.
 - **No se puede modificar ni borrar.** Se guarda para siempre y entra en las copias de seguridad.
-- **Nunca guarda secretos.** La contraseña aparece como `"[oculto]"`. El precio del animal sí se guarda, pero solo lo ve quien tiene `animals:read-price` o `animals:set-price`; para los demás aparece como `"[oculto]"`. No se registran las sesiones, los intentos de inicio de sesión (están en [`/auth/login-history`](#get-authlogin-history)), las notificaciones ni las suscripciones push.
+- **Nunca guarda secretos.** La contraseña aparece como `"[oculto]"`. El precio del animal sí se guarda, pero solo lo ve quien tiene `animals:read-price` o `animals:set-price`; para los demás aparece como `"[oculto]"`. Lo mismo pasa con los montos de ofertas, ventas y pagos (`animals:read-price`) y con las comisiones (`sales:commissions`). No se registran las sesiones, los intentos de inicio de sesión (están en [`/auth/login-history`](#get-authlogin-history)), las notificaciones ni las suscripciones push.
 - **Columnas que no se registran**, porque son técnicas: `created_at`, `created_by`, `updated_at`, `updated_by` y `deleted_at` (el borrado se ve en `action`). En usuarios tampoco se registran `failed_login_attempts`, `locked_until`, `last_login_at` ni `password_changed_at`; en fotos, los datos del archivo guardado (claves, tamaño, checksum).
 - **Restaurar una copia de seguridad** reemplaza también el registro por el del respaldo. Después de restaurar queda un evento `BACKUP_RESTORED`.
 - **La importación de planillas** (`pnpm import:animals`) queda como un solo evento `ANIMALS_IMPORTED`, no una fila por animal.
@@ -2313,7 +2367,7 @@ Descarga un archivo `.xlsx` (`santa-rosa-datos-AAAAMMDD-HHMM.xlsx`, con la hora 
 
 Contenido:
 
-- **Animales:** identificación, raza, sexo, color, categoría genética, registros ABSID, nacimiento, madre y padre (arete y nombre), ingreso, estado, causa de muerte, ubicación y lote actuales, peso al nacer, al destete y último pesaje, caso especial y observaciones. La columna **Precio (Bs)** solo aparece con `animals:read-price` o `animals:set-price`.
+- **Animales:** identificación, raza, sexo, color, categoría genética, registros ABSID, nacimiento, madre y padre (arete y nombre), ingreso, estado, causa de muerte, ubicación y lote actuales, peso al nacer, al destete y último pesaje, caso especial y observaciones. Las columnas **Precio**, **Moneda** y **Precio (Bs)** (en dólares, al último tipo de cambio) solo aparecen con `animals:read-price` o `animals:set-price`.
 - **Registro sanitario:** fecha, tipo, animal, producto, lote, dosis, vía, enfermedad, quién lo aplicó, lugar, próxima dosis, retiro, costo y observaciones.
 - **Montas:** fechas, tipo, madre, padre, pajuela, parto esperado, estado, categoría esperada, consanguinidad, último diagnóstico, fecha del parto, aborto, muerte de la madre y observaciones. **Diagnósticos:** uno por fila.
 - **Partos:** fecha, madre, padre, monta, asistencia, histórico, crías y nacidas vivas. **Crías:** una por fila, con sexo, si nació viva, peso y el animal registrado.
@@ -2512,6 +2566,322 @@ Indique **un solo** origen (`animalIds`, `fromLocationId` o `fromGroupId`) y al 
 
 ---
 
+## Comercialización
+
+Clientes, vendedores, animales en oferta, reservas, ventas con sus pagos y comisiones, y los documentos en PDF (catálogo y recibo de pago). Montos en bolivianos o en dólares, con 2 decimales como máximo: ver [Monedas](#monedas).
+
+- **La venta es la que saca al animal.** Al registrarla, sus animales pasan a `SOLD` en la misma transacción: se guarda todo o nada. Un animal solo puede estar en una venta vigente.
+- **Un animal vendido con una venta no se corrige desde su ficha.** Cambiar su estado, su fecha de salida o eliminarlo responde `409` con el número de la venta: hay que [anular la venta](#post-salesidcancel).
+- **Vender con el cambio de estado manual** (`PATCH /animals/:id/status` con `SOLD`) todavía se permite, pero no deja cliente, precio ni recibo. El frontend debe usar la venta. Los animales vendidos antes de este módulo quedan como están, sin venta.
+- **Si el animal sale por otro motivo** (muerte, faena, venta manual...) o se elimina, su oferta y su reserva se cierran solas. No se reabren al corregir la salida.
+- **Montos y permisos.** Sin `animals:read-price`, las respuestas **omiten** los montos (`listPrice`, `listPriceBs`, `price`, `amount`, `appliedAmount`, `amounts`) y los endpoints que los escriben o los informan responden `403`. La comisión (`commission`) exige además `sales:commissions`.
+- **No es factura fiscal:** el recibo es un comprobante interno.
+
+### Monedas
+
+`currency` es `BOB` (bolivianos) o `USD` (dólares). Es opcional en todos los envíos: **sin ella, todo sigue en Bs**.
+
+- **Oferta:** su precio de lista está en Bs o en USD. En USD, `listPriceBs` es su equivalente con el **último** tipo de cambio registrado: cambia cada día y es solo de referencia.
+- **Venta:** una sola moneda para sus precios, descuento, total y saldo. Guarda en `exchangeRate` el tipo de cambio **de la fecha de la venta**.
+- **Pago:** en cualquiera de las dos monedas. Si no es la de la venta, se convierte con el tipo de cambio **de la fecha del pago**. Una deuda en dólares sigue en dólares: si el dólar sube, se necesitan más Bs para cancelarla.
+- **Hace falta el tipo de cambio de esa fecha exacta** para vender en USD, para vender en una moneda un animal cuyo precio está en la otra y para cobrar en una moneda distinta a la de la venta. Si nadie lo registró, `400` (`Falta registrar el tipo de cambio del 21/12/2026 (el último es del 20/12/2026: Bs 9,5)`) y no se guarda nada.
+- **Corregir o borrar un tipo de cambio no modifica** las ventas ni los pagos ya registrados.
+- **Siempre en Bs:** las comisiones y el reporte de ventas. Una venta en USD entra con el tipo de cambio de su fecha.
+- **Precio del animal:** en Bs o en USD (ver [Precio del animal](#precio-del-animal)). Cuando una oferta o una venta lo usa por defecto, lo convierte si hace falta: la oferta con el último tipo de cambio, la venta con el de su fecha.
+
+### Tipo de cambio (`/exchange-rates`)
+
+Bolivianos por 1 dólar, uno por día, registrado a mano. Es único para todo el sistema.
+
+| Método | Permiso | Descripción |
+| --- | --- | --- |
+| `GET /exchange-rates/current` | Autenticado | El de hoy y el último registrado. |
+| `GET /exchange-rates` | Autenticado | Historial [paginado](#paginación), del más reciente al más antiguo. Filtros `from` y `to`. |
+| `PUT /exchange-rates/:date` | `exchange-rates:manage` | Registra o corrige el de esa fecha: `{ "rate": 9.97 }`. |
+| `DELETE /exchange-rates/:date` | `exchange-rates:manage` | `204`. Lo quita (registrado por error). `404` si no existe. |
+
+```json
+// GET /exchange-rates/current
+{
+  "date": "2026-12-21",  // hoy, en hora de Bolivia
+  "today": null,         // todavía no se registró el de hoy
+  "latest": {
+    "date": "2026-12-20", "rate": 9.5, "updatedAt": "...",
+    "updatedBy": { "id": "...", "name": "Ana Pérez" }
+  }
+}
+```
+
+`:date` es `YYYY-MM-DD`, no futura; se pueden cargar fechas pasadas. `rate`: mayor a 0, hasta 100 y con 4 decimales como máximo. `PUT` devuelve el registro, con la forma de `latest`. Los cambios quedan en la [actividad](#get-auditactivity) como `exchange_rates`.
+
+### Clientes (`/customers`)
+
+| Método | Permiso | Descripción |
+| --- | --- | --- |
+| `GET /customers` | `sales:read` | [Paginado](#paginación). Filtros: `search` (nombre, documento, contacto, teléfono, localidad) y `type`. Cada cliente trae `sales`, la cantidad de ventas vigentes. |
+| `GET /customers/:id` | `sales:read` | El cliente, más `summary` (`sales`, `animals`, `total`, `balance`: lo que debe, los dos en Bs con el tipo de cambio de cada venta; `balances`: `{ "BOB": 1150, "USD": 973.68 }`, lo que debe en cada moneda) y `purchases` (sus [ventas](#venta), incluidas las anuladas). |
+| `POST /customers` | `customers:manage` | Crear. |
+| `PATCH /customers/:id` | `customers:manage` | Editar; `null` borra un dato opcional. |
+| `DELETE /customers/:id` | `customers:manage` | `204`. `409` si tiene ventas (también anuladas) o reservas. |
+
+| Campo | Tipo | Reglas |
+| --- | --- | --- |
+| `name` **\*** | string | Máx. 150. |
+| `type` | enum | `PERSON` (por defecto) \| `FARM` (otra cabaña, estancia o empresa). |
+| `documentType` | enum | `CI` \| `NIT` \| `OTHER`. Obligatorio si hay `documentNumber`. |
+| `documentNumber` | string | Máx. 30. `409` si otro cliente tiene el mismo documento. |
+| `contactName`, `phone`, `email`, `locality`, `notes` | string | Opcionales. `email` debe ser válido. |
+
+### Vendedores (`/sellers`)
+
+| Método | Permiso | Descripción |
+| --- | --- | --- |
+| `GET /sellers` | `sales:read` | Lista (sin paginar). Filtro `isActive`. `commissionType` y `commissionValue` solo con `sales:commissions`. |
+| `POST /sellers` | `sales:commissions` | `name` **\*** (único), `phone`, `commissionType` **\*** y `commissionValue` **\***. |
+| `PATCH /sellers/:id` | `sales:commissions` | Los mismos campos, más `isActive` (`false`: no se puede usar en ventas nuevas). |
+| `DELETE /sellers/:id` | `sales:commissions` | `204`. `409` si tiene ventas: desactívelo. |
+
+`commissionType`: `PERCENT` (porcentaje del total de la venta, ya con el descuento; 0 a 100) o `FIXED` (monto fijo en Bs **por venta**, no por animal). El monto de la comisión está siempre en Bs, también en las ventas en dólares. La comisión se calcula y **queda fija al registrar la venta**: cambiar la del vendedor solo afecta a las siguientes.
+
+### `GET /sale-offers`
+
+**Permiso:** `sales:read`. Catálogo de animales en oferta, [paginado](#paginación). Filtros: `species`, `sex`, `reserved` (`true` / `false`) y `search` (arete, nombre, ABSID).
+
+```json
+{
+  "id": "...",
+  "currency": "BOB",                    // BOB | USD: moneda de listPrice
+  "listPrice": 4500.5,                  // solo con animals:read-price
+  "listPriceBs": 4500.5,                // en Bs con el último tipo de cambio; null: en USD y sin ninguno registrado
+  "notes": "Campeón de su categoría",
+  "offeredOn": "2026-12-21",
+  "closedOn": null, "closeReason": null, // WITHDRAWN | SOLD | EXITED
+  "animal": {
+    "id": "...", "earTag": "45", "name": "AKIRA", "species": "SHEEP", "sex": "FEMALE",
+    "birthDate": "2022-12-29", "breed": "Santa Ines",
+    "geneticCategory": "G1", "geneticCategoryConfirmed": true, "absidRegistry": "98"
+  },
+  "dam": null,                           // { id, earTag, name }
+  "sire": { "id": "...", "earTag": "SA-611", "name": "VESUVIO" },
+  "reservation": { "id": "...", "customer": { "id": "...", "name": "Ana" }, "expiresOn": "2027-01-15" }, // null: libre
+  "age": { "ageMonths": 47, "showCategory": "SENIOR" },      // como en la ficha del animal
+  "lastWeight": { "weighedAt": "2026-11-19", "weightKg": 56, "isEstimated": false }, // null: sin pesajes
+  "adjustedWeights": { "weaning": null, "sixMonths": null, "yearling": null },       // ver Peso ajustado
+  "photo": { "id": "...", "thumbnailUrl": "...", "urlsExpireAt": "..." }             // null: sin foto
+}
+```
+
+`GET /sale-offers/:id` (`sales:read`) devuelve una oferta, abierta o cerrada.
+
+### `POST /sale-offers`
+
+**Permiso:** `sales:create` + `animals:read-price`. Pone en oferta de 1 a 200 animales: entran todos o ninguno.
+
+```json
+{ "items": [{ "animalId": "...", "currency": "USD", "listPrice": 1000, "notes": "Campeón" }, { "animalId": "..." }] }
+```
+
+Sin `listPrice` se usa el [precio del animal](#precio-del-animal); si no tiene, `400`. Sin `currency` ni `listPrice`, la oferta queda en la moneda del precio del animal. Si se pide otra moneda, el precio del animal se convierte con el último tipo de cambio (`400` si no hay ninguno: envíe `listPrice`). Con `listPrice` y sin `currency`, la oferta va en Bs. El precio de lista no cambia el del animal. `409` si alguno ya está en oferta o ya no está en la cabaña; `400` si es externo. **201:** las ofertas creadas.
+
+- `PATCH /sale-offers/:id` (`sales:create` + `animals:read-price`): `currency`, `listPrice` y `notes`. Al cambiar la moneda hay que enviar también `listPrice`.
+- `POST /sale-offers/:id/withdraw` (`sales:create`): retira el animal de la oferta. No cancela su reserva.
+
+Las dos responden `409` si la oferta ya está cerrada.
+
+### `GET /sale-offers/catalog.pdf`
+
+**Permiso:** `sales:read` (con precios, + `animals:read-price`). Catálogo A4 en PDF para ferias y remates, con 4 animales por página: foto, precio, edad, categoría de pista y genética, ABSID, pesos y padres. Los precios en dólares llevan debajo su equivalente referencial en Bs, y el pie dice el tipo de cambio usado.
+
+| Parámetro | Descripción |
+| --- | --- |
+| `title` | Título, p. ej. `Expocruz 2027`. Por defecto, "Catálogo de reproductores". |
+| `species`, `sex` | Filtros. |
+| `prices` | `false`: sin precios (remates). Por defecto `true`. |
+| `includeReserved` | `true`: incluye los reservados, marcados como tales. Por defecto se omiten. |
+
+`400` si no hay animales con esos filtros o si son más de 200.
+
+### Reservas (`/reservations`)
+
+| Método | Permiso | Descripción |
+| --- | --- | --- |
+| `GET /reservations` | `sales:read` | [Paginado](#paginación), primero las activas. Filtros: `status`, `customerId`, `animalId`. |
+| `POST /reservations` | `sales:create` | `animalId` **\***, `customerId` **\***, `expiresOn` **\*** (último día, incluido; desde hoy), `notes`. |
+| `PATCH /reservations/:id` | `sales:create` | Prorrogar (`expiresOn`) o cambiar `notes`. |
+| `POST /reservations/:id/cancel` | `sales:create` | `{ "reason": "..." }`, obligatorio. |
+
+```json
+{
+  "id": "...",
+  "animal": { "id": "...", "earTag": "45", "name": "AKIRA", "species": "SHEEP", "sex": "FEMALE" },
+  "customer": { "id": "...", "name": "Ana" },
+  "reservedOn": "2026-12-21", "expiresOn": "2027-01-15",
+  "status": "ACTIVE",        // ACTIVE | FULFILLED (se vendió) | CANCELLED | EXPIRED
+  "saleId": null,            // la venta, si es FULFILLED
+  "notes": null, "cancelReason": null
+}
+```
+
+Un animal con una reserva activa no se puede reservar ni vender a otro cliente (`409`). Al pasar `expiresOn` la reserva queda `EXPIRED` sola y deja de bloquear. No hace falta que el animal esté en oferta. `PATCH` y `cancel` responden `409` si ya no está activa.
+
+### Venta
+
+```json
+{
+  "id": "...",
+  "number": 1,                      // correlativo, sin saltos
+  "status": "CONFIRMED",            // CONFIRMED | CANCELLED
+  "channel": "FAIR",                // DIRECT | FAIR | AUCTION
+  "eventName": "Expocruz",          // null en venta directa
+  "customer": { "id": "...", "name": "Cabaña El Porvenir" },
+  "seller": { "id": "...", "name": "Juan" }, // null: sin vendedor
+  "soldOn": "2026-12-21",
+  "dueOn": "2027-01-20",            // fecha límite de pago; null: sin plazo
+  "notes": null,
+  "animals": 2,
+  "collectionStatus": "PARTIAL",    // PENDING | PARTIAL | PAID; null si está anulada
+  "overdue": false,                 // venció dueOn y todavía hay saldo
+  "currency": "BOB",                // moneda de amounts y de los precios
+  "exchangeRate": null,             // Bs por dólar en la fecha de la venta; null: no hizo falta
+  "amounts": { "subtotal": 7500.5, "discount": 500.5, "total": 7000, "paid": 2000, "balance": 5000, "totalBs": 7000 }, // con animals:read-price
+  "commission": { "type": "PERCENT", "value": 5, "amount": 350, "paidOn": null }, // con sales:commissions, amount en Bs; null: sin vendedor
+  "cancelledAt": null, "cancelReason": null,
+  "createdAt": "...", "createdBy": "..."
+}
+```
+
+El total, lo pagado y el estado de cobro se calculan con los animales y los pagos: no se pueden editar.
+
+### `GET /sales`
+
+**Permiso:** `sales:read`. [Paginado](#paginación), de la más reciente a la más antigua.
+
+| Filtro | Descripción |
+| --- | --- |
+| `search` | Número de venta, cliente, evento, arete o nombre del animal. |
+| `status`, `channel`, `customerId`, `sellerId` | Valor exacto. |
+| `collectionStatus` | Estado de cobro (excluye las anuladas). |
+| `overdue` | `true`: con el plazo vencido y saldo pendiente. |
+| `from`, `to` | Fecha de la venta, incluidas. |
+
+### `GET /sales/:id`
+
+**Permiso:** `sales:read`. La [venta](#venta), más sus animales y todos sus pagos (también los anulados):
+
+```json
+{
+  "lines": [{ "id": "...", "animal": { "id": "...", "earTag": "45", "name": "AKIRA", "species": "SHEEP", "sex": "FEMALE" }, "price": 4500.5 }],
+  "payments": [{
+    "id": "...", "receiptNumber": 1, "paidOn": "2026-12-21",
+    "amount": 5250, "currency": "BOB",         // lo que se entregó
+    "exchangeRate": 10.5,                      // null: se pagó en la moneda de la venta
+    "appliedAmount": 500,                      // lo que descontó del saldo, en la moneda de la venta
+    "method": "QR", "reference": "TX-1", "notes": null,
+    "voidedAt": null, "voidReason": null, "createdAt": "..."
+  }]
+}
+```
+
+### `POST /sales`
+
+**Permiso:** `sales:create` + `animals:read-price` (con `payment`, + `sales:collect`).
+
+```json
+{
+  "channel": "FAIR", "eventName": "Expocruz",
+  "customerId": "...", "sellerId": "...",
+  "soldOn": "2026-12-21", "dueOn": "2027-01-20",
+  "currency": "BOB",
+  "lines": [{ "animalId": "..." }, { "animalId": "...", "price": 3000 }],
+  "discount": 500.5,
+  "payment": { "amount": 2000, "method": "QR", "reference": "TX-1" }
+}
+```
+
+| Campo | Tipo | Reglas |
+| --- | --- | --- |
+| `customerId` **\*** | UUID | Cliente. |
+| `currency` | enum | `BOB` (por defecto) \| `USD`. Moneda de los precios y del descuento. En `USD` tiene que existir el [tipo de cambio](#monedas) de `soldOn`. |
+| `lines` **\*** | array | 1 a 200 animales, sin repetir. Sin `price` se usa el de su oferta y, si no está en oferta, el precio del animal, convertidos a la moneda de la venta; si no hay ninguno, `400`. |
+| `channel` | enum | `DIRECT` (por defecto) \| `FAIR` \| `AUCTION`. |
+| `eventName` | string | **Obligatorio** en feria o remate; en venta directa no se envía. |
+| `sellerId` | UUID | Vendedor activo; define la comisión. |
+| `soldOn` | `YYYY-MM-DD` | Por defecto hoy. No futura, ni anterior al nacimiento o ingreso de los animales. |
+| `dueOn` | `YYYY-MM-DD` | Venta a crédito: fecha límite para pagar. No anterior a `soldOn`. |
+| `discount` | number | Sobre el subtotal, en la moneda de la venta; menor que el subtotal. |
+| `notes` | string | Máx. 1000. |
+| `payment` | objeto | Pago en el momento, con los campos de [Pagos](#pagos). |
+
+**201 Created:** `{ "sale": { ...detalle }, "warnings": [] }`. `warnings` avisa, por ejemplo, de animales en [período de retiro](#período-de-retiro): la venta **ya se guardó**.
+
+`409` si algún animal ya no está en la cabaña o está reservado para otro cliente; el mensaje dice cuál. Si estaba en oferta, la oferta se cierra (`SOLD`); si estaba reservado para este cliente, la reserva pasa a `FULFILLED`.
+
+### `PATCH /sales/:id`
+
+**Permiso:** `sales:create`. Solo `dueOn` y `notes`. Los animales, precios, cliente o vendedor se corrigen anulando la venta y registrando otra.
+
+### `POST /sales/:id/cancel`
+
+**Permiso:** `sales:cancel`. `{ "reason": "..." }`, obligatorio. Los animales vuelven a `ALIVE` (con su ubicación y lote) y se pueden vender otra vez; la venta queda como `CANCELLED`, con su número. Las ofertas y reservas no se reabren.
+
+`409` si tiene pagos vigentes (anúlelos primero), si la comisión figura como pagada (quite ese pago) o si ya está anulada.
+
+### Pagos
+
+| Método | Permiso | Descripción |
+| --- | --- | --- |
+| `POST /sales/:id/payments` | `sales:collect` + `animals:read-price` | Registrar un pago, total o parcial. |
+| `POST /sales/:id/payments/:paymentId/void` | `sales:collect` + `animals:read-price` | Anular un pago: `{ "reason": "..." }`. Conserva su número de recibo. |
+| `GET /sales/:id/payments/:paymentId/receipt.pdf` | `sales:read` + `animals:read-price` | Recibo en PDF (A5): cliente, monto en números y letras, concepto, forma de pago y saldo. El de un pago anulado sale con la marca ANULADO. |
+
+Campos del pago: `amount` **\*** (no mayor que el saldo, `400`), `currency` (por defecto, la de la venta; ver [Monedas](#monedas)), `method` **\*** (`CASH` \| `TRANSFER` \| `QR` \| `CHECK` \| `OTHER`), `paidOn` (por defecto hoy; no futura), `reference` (n.º de transferencia o cheque) y `notes`. Cada pago recibe un `receiptNumber` correlativo. Los dos `POST` devuelven el detalle actualizado de la venta.
+
+Para cancelar todo el saldo en la otra moneda, envíe el saldo convertido y redondeado a 2 decimales: la venta queda en 0 aunque el redondeo no sea exacto. El recibo sale en la moneda del pago, con el tipo de cambio y el saldo en la moneda de la venta.
+
+### `GET /sales/commissions`
+
+**Permiso:** `sales:commissions` + `animals:read-price`. Comisiones de las ventas vigentes con vendedor. Filtros: `sellerId`, `paid` (`false`: por pagar), `from`, `to` (fecha de la venta).
+
+```json
+{
+  "totals": { "pending": 350, "paid": 0 },
+  "sellers": [{ "seller": { "id": "...", "name": "Juan" }, "sales": 1, "pending": 350, "paid": 0 }],
+  "sales": [ /* Venta */ ]
+}
+```
+
+- `POST /sales/:id/commission-payment` con `{ "paidOn": "2026-12-21" }` (opcional, por defecto hoy): marca la comisión como pagada. `409` si ya lo estaba o si la venta no tiene vendedor.
+- `DELETE /sales/:id/commission-payment`: quita ese pago, registrado por error.
+
+Los dos piden los mismos permisos y devuelven el detalle de la venta. La comisión se puede pagar aunque el cliente todavía deba.
+
+### `GET /sales/report`
+
+**Permiso:** `sales:read` + `animals:read-price`. Ventas vigentes por fecha de venta, **en Bs**: las ventas en dólares, y lo cobrado de ellas, entran con el tipo de cambio de la fecha de la venta. Filtros: `from`, `to`, `species`.
+
+```json
+{
+  "totals": { "sales": 5, "animals": 6, "amount": 12518, "averagePrice": 2086.33, "collected": 7000, "outstanding": 5518 },
+  "byMonth": [{ "month": "2026-12", "sales": 5, "animals": 6, "amount": 12518, "averagePrice": 2086.33 }],
+  "byChannel": [{ "channel": "FAIR", "...": "..." }],
+  "byEvent": [{ "channel": "FAIR", "eventName": "Expocruz", "...": "..." }],
+  "byCustomer": [{ "customer": { "id": "...", "name": "..." }, "...": "..." }],
+  "bySpecies": [{ "species": "SHEEP", "...": "..." }],
+  "byGeneticCategory": [{ "geneticCategory": "G1", "...": "..." }]
+}
+```
+
+- `amount` ya tiene descontado el descuento, repartido entre los animales de la venta en proporción a su precio. `averagePrice` es por animal.
+- `byMonth` va en orden de fecha y trae solo los meses con ventas; los demás, de mayor a menor ingreso. `geneticCategory: null` es "sin categoría".
+- `collected` y `outstanding` son lo cobrado y lo que falta cobrar **de esas ventas**. La lista de deudores sale de `GET /sales` con `collectionStatus`.
+- Una venta con animales de dos especies cuenta en los dos grupos: la suma de `sales` puede pasar del total.
+
+### `GET /animals/:animalId/commercial`
+
+**Permiso:** `sales:read`. Situación comercial del animal, para su ficha: `{ "offer": {...} | null, "reservation": {...} | null, "sale": {...} | null }`. `offer` trae `id`, `offeredOn`, `notes`, `currency`, `listPrice` y `listPriceBs`; `reservation` es la activa y `sale` la [venta](#venta) vigente. Un animal vendido sin este módulo tiene los tres en `null`.
+
+---
+
 ## Indicadores
 
 Tablero calculado con los datos ya registrados: no guarda nada ni pide datos nuevos. Siempre sobre los animales de la cabaña (no externos) y sin registros borrados. "Hoy" es la fecha en la zona horaria de la cabaña (`FARM_TIME_ZONE`).
@@ -2532,7 +2902,7 @@ Según la tabla de la cabaña, con meses calendario cumplidos (nacido el 15/01 c
 | 29 a 36 | `ADULT` | `ADULT` | 29–32 / 33–36 | `SIX_TO_FULL_MOUTH` |
 | 37 o más | `SENIOR` | `SENIOR` | 37+ | `FULL_MOUTH_WORN` |
 
-La tabla de la cabaña dejaba sin etapa el tramo de 2 a 3 meses: se incluyó en `SUCKLING`, porque el destete es a los 3 meses. La API no valida los requisitos de pista (hembras `YOUNG` preñadas o paridas, `ADULT` con cría al pie): queda para el módulo de comercialización.
+La tabla de la cabaña dejaba sin etapa el tramo de 2 a 3 meses: se incluyó en `SUCKLING`, porque el destete es a los 3 meses. La API no valida los requisitos de pista (hembras `YOUNG` preñadas o paridas, `ADULT` con cría al pie): queda pendiente hasta conocer los requisitos de cada feria.
 
 ### Peso ajustado
 
@@ -2866,7 +3236,11 @@ Se usa en los listados.
     "thumbnailUrl": "http://localhost:3900/santa-rosa/animals/...?X-Amz-Signature=...",
     "urlsExpireAt": "2026-10-24T12:45:00.000Z"
   },
-  "price": 2500,                                       // solo con animals:read-price o animals:set-price; null si no tiene
+  // Los 4 campos de precio, solo con animals:read-price o animals:set-price.
+  "price": 800,                                        // null si no tiene
+  "priceCurrency": "USD",                              // BOB | USD
+  "priceBs": 7976,                                     // equivalente en Bs; null si está en USD y no hay tipo de cambio
+  "priceRate": { "date": "2026-12-22", "rate": 9.97 }, // tipo de cambio usado; null si está en Bs
   // Ubicación y lote actuales (solo en GET /animals y en la ficha). null: sin ubicar.
   "placement": {
     "location": { "id": "...", "name": "Corral 3" },   // null: sin ubicación
@@ -3149,6 +3523,16 @@ AnimalResumen más estos campos:
 | `EXCHANGED` | `status` (animal) | Intercambiado por otro animal |
 | `LOST` | `status` (animal) | Perdido o extraviado |
 | `DISEASE` / `PARASITISM` / `BIRTH_COMPLICATION` / `NEONATAL_WEAKNESS` / `PREDATOR` / `ACCIDENT` / `POISONING` / `OLD_AGE` / `UNKNOWN` / `OTHER` | `deathCause` | Enfermedad / Parasitosis / Complicación del parto / Debilidad del recién nacido / Predador / Accidente / Intoxicación / Vejez / Desconocida / Otra |
+| `PERSON` / `FARM` | `type` (cliente) | Persona / Cabaña o empresa |
+| `CI` / `NIT` / `OTHER` | `documentType` | Cédula de identidad / NIT / Otro |
+| `PERCENT` / `FIXED` | `commissionType`, `commission.type` | Porcentaje del total / Monto fijo por venta |
+| `DIRECT` / `FAIR` / `AUCTION` | `channel` | Venta directa / Feria / Remate |
+| `CONFIRMED` / `CANCELLED` | `status` (venta) | Vigente / Anulada |
+| `PENDING` / `PARTIAL` / `PAID` | `collectionStatus` | Sin pagos / Pago parcial / Pagada |
+| `BOB` / `USD` | `currency` (oferta, venta, pago) | Bolivianos (Bs) / Dólares (USD) |
+| `CASH` / `TRANSFER` / `QR` / `CHECK` / `OTHER` | `method` (pago) | Efectivo / Transferencia bancaria / Pago por QR / Cheque / Otro |
+| `ACTIVE` / `FULFILLED` / `CANCELLED` / `EXPIRED` | `status` (reserva) | Activa / Terminó en venta / Cancelada / Vencida |
+| `WITHDRAWN` / `SOLD` / `EXITED` | `closeReason` (oferta) | Retirada / Vendido / El animal salió por otro motivo |
 | `BORN_ON_FARM` | `entryOrigin` | Nacido en la cabaña |
 | `PURCHASE` | `entryOrigin` | Comprado a otra cabaña |
 | `DONATION` | `entryOrigin` | Recibido en donación |

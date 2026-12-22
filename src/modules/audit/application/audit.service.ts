@@ -45,7 +45,23 @@ export function collectIds(entries: AuditEntry[]): string[] {
 const RESTRICTED_FIELDS: Record<string, Record<string, string[]>> = {
   animals: {
     price: [PERMISSIONS.ANIMALS_READ_PRICE, PERMISSIONS.ANIMALS_SET_PRICE],
+    price_currency: [
+      PERMISSIONS.ANIMALS_READ_PRICE,
+      PERMISSIONS.ANIMALS_SET_PRICE,
+    ],
   },
+  sale_offers: { list_price: [PERMISSIONS.ANIMALS_READ_PRICE] },
+  sale_lines: { price: [PERMISSIONS.ANIMALS_READ_PRICE] },
+  sale_payments: {
+    amount: [PERMISSIONS.ANIMALS_READ_PRICE],
+    applied_amount: [PERMISSIONS.ANIMALS_READ_PRICE],
+  },
+  sales: {
+    discount: [PERMISSIONS.ANIMALS_READ_PRICE],
+    commission_value: [PERMISSIONS.SALES_COMMISSIONS],
+    commission_amount: [PERMISSIONS.SALES_COMMISSIONS],
+  },
+  sellers: { commission_value: [PERMISSIONS.SALES_COMMISSIONS] },
 };
 
 const HIDDEN = '[oculto]';

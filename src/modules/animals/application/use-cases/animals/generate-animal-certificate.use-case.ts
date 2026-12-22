@@ -19,10 +19,10 @@ import { AnimalParent } from '../../../domain/models/animal-parent';
 import {
   ANIMAL_CERTIFICATE_RENDERER,
   CERTIFICATE_MAX_ROWS,
-  CertificateFarm,
   PedigreeNode,
 } from '../../ports/animal-certificate-renderer.interface';
 import type { IAnimalCertificateRenderer } from '../../ports/animal-certificate-renderer.interface';
+import { farmProfile } from '../../services/farm-profile';
 import { HealthRecordService } from '../health/health-record.service';
 import { GetAnimalUseCase } from './get-animal.use-case';
 
@@ -105,7 +105,7 @@ export class GenerateAnimalCertificateUseCase {
     );
     const content = await this.renderer.render({
       number,
-      farm: this.farm(),
+      farm: farmProfile(this.config),
       timeZone: this.config.get<string>('FARM_TIME_ZONE', 'America/La_Paz'),
       issuedAt,
       issuedBy: {
@@ -130,25 +130,6 @@ export class GenerateAnimalCertificateUseCase {
       .replace(/[^0-9A-Za-z_-]+/g, '-')
       .slice(0, 40);
     return { number, fileName: `certificado-${label}.pdf`, content };
-  }
-
-  private farm(): CertificateFarm {
-    const text = (key: string, fallback: string) =>
-      this.config.get<string>(key, fallback).trim() || null;
-    return {
-      name: text('FARM_NAME', 'Cabaña Santa Rosa') ?? 'Cabaña Santa Rosa',
-      code: text('FARM_CODE', '28-A'),
-      // Separados por coma; firman en ese orden.
-      breeders: (
-        text('FARM_BREEDERS', 'Ricardo Limpias Mateff, Katlyn Los') ?? ''
-      )
-        .split(',')
-        .map((name) => name.trim())
-        .filter(Boolean),
-      locality: text('FARM_LOCALITY', 'Portachuelo'),
-      phone: text('FARM_PHONE', '69405387'),
-      region: text('FARM_REGION', 'Santa Cruz - Bolivia'),
-    };
   }
 
   /** Padre o madre con sus propios padres (abuelos del animal). */

@@ -153,7 +153,10 @@ export class AuditTypeormRepository {
        UNION ALL SELECT id::text, 'product', name FROM veterinary_products WHERE id = ANY($1::uuid[])
        UNION ALL SELECT id::text, 'role', name FROM roles WHERE id = ANY($1::uuid[])
        UNION ALL SELECT id::text, 'permission', code FROM permissions WHERE id = ANY($1::uuid[])
-       UNION ALL SELECT id::text, 'user', username FROM users WHERE id = ANY($1::uuid[])`,
+       UNION ALL SELECT id::text, 'user', username FROM users WHERE id = ANY($1::uuid[])
+       UNION ALL SELECT id::text, 'customer', name FROM customers WHERE id = ANY($1::uuid[])
+       UNION ALL SELECT id::text, 'seller', name FROM sellers WHERE id = ANY($1::uuid[])
+       UNION ALL SELECT id::text, 'sale', 'Venta N.º ' || number FROM sales WHERE id = ANY($1::uuid[])`,
       [ids],
     );
     return Object.fromEntries(

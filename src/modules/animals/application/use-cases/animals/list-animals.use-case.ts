@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { Paginated, PaginationParams } from '@shared/domain/paginated';
 import { ANIMAL_REPOSITORY } from '../../../domain/repositories/animal.repository.interface';
 import type {
@@ -18,6 +18,12 @@ export class ListAnimalsUseCase {
     filters: AnimalFilters,
     pagination: PaginationParams,
   ): Promise<Paginated<Animal>> {
+    const { minAgeMonths: min, maxAgeMonths: max } = filters;
+    if (min !== undefined && max !== undefined && min > max) {
+      throw new BadRequestException(
+        'La edad mínima no puede ser mayor que la máxima',
+      );
+    }
     return this.animalRepository.findPaginated(filters, pagination);
   }
 }

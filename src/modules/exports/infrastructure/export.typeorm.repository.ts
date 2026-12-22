@@ -53,7 +53,14 @@ export class ExportTypeormRepository {
               bw.weight_kg AS birth_weight_kg,
               ww.weighed_at::text AS weaning_date, ww.weight_kg AS weaning_weight_kg,
               lw.weighed_at::text AS last_weighed_at, lw.weight_kg AS last_weight_kg,
-              a.identifier_exception, a.identifier_exception_reason, a.notes, a.price
+              a.identifier_exception, a.identifier_exception_reason, a.notes, a.price,
+              CASE WHEN a.price IS NULL THEN NULL WHEN a.price_currency = 'USD' THEN 'USD' ELSE 'Bs' END AS price_currency,
+              -- Equivalente en Bs: los precios en dólares, al último tipo de cambio.
+              CASE WHEN a.price_currency = 'USD'
+                   THEN round(a.price * (SELECT er.rate FROM exchange_rates er
+                                          WHERE er.date <= (now() AT TIME ZONE 'America/La_Paz')::date
+                                          ORDER BY er.date DESC LIMIT 1), 2)
+                   ELSE a.price END AS price_bs
          FROM animals a
          JOIN breeds b ON b.id = a.breed_id
          LEFT JOIN animal_colors c ON c.id = a.color_id

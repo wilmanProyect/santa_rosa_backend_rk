@@ -56,6 +56,8 @@ import { UpdateAnimalDto } from '../../application/dtos/update-animal.dto';
 import { ListAnimalsQueryDto } from '../../application/dtos/list-animals-query.dto';
 import { ChangeAnimalStatusDto } from '../../application/dtos/change-animal-status.dto';
 import { AnimalPresenter } from '../presenters/animal.presenter';
+import type { PriceContext } from '../presenters/animal.presenter';
+import { ExchangeRatesService } from '@modules/exchange-rates/application/exchange-rates.service';
 import { AnimalPhotoUrlService } from '../../application/services/animal-photo-url.service';
 import { HealthRecordService } from '../../application/use-cases/health/health-record.service';
 import { ANIMAL_WEIGHING_REPOSITORY } from '../../domain/repositories/animal-weighing.repository.interface';
@@ -96,6 +98,7 @@ export class AnimalController {
     @Inject(AUDIT_EVENTS) private readonly auditEvents: IAuditEvents,
     @Inject(ANIMAL_REPOSITORY)
     private readonly animalRepository: IAnimalRepository,
+    private readonly rates: ExchangeRatesService,
   ) {}
 
   @Post()
@@ -108,7 +111,7 @@ export class AnimalController {
     @CurrentUser() actor: AuthenticatedUser,
     @Body() dto: CreateAnimalDto,
   ) {
-    assertCanSetPrice(actor, dto.price);
+    assertCanSetPrice(actor, dto);
     const animal = await this.createAnimalUseCase.execute(actor.id, dto);
     return this.present(animal, actor);
   }
@@ -137,22 +140,25 @@ export class AnimalController {
         locationId: query.locationId,
         groupId: query.groupId,
         unplaced: query.unplaced,
+        ageStage: query.ageStage,
+        minAgeMonths: query.minAgeMonths,
+        maxAgeMonths: query.maxAgeMonths,
       },
       { page: query.page, limit: query.limit },
     );
     const ids = result.items.map((animal) => animal.getId());
-    const [primaryPhotos, placements] = await Promise.all([
+    const [primaryPhotos, placements, price] = await Promise.all([
       this.photoUrls.primaryPhotos(ids),
       this.animalRepository.findPlacements(ids),
+      this.priceContext(actor),
     ]);
-    const showPrice = canSeePrice(actor);
     return {
       ...result,
       items: result.items.map((animal) =>
         AnimalPresenter.toSummary(
           animal,
           primaryPhotos.get(animal.getId()) ?? null,
-          showPrice,
+          price,
           placements.get(animal.getId()) ?? null,
         ),
       ),
@@ -193,7 +199,7 @@ export class AnimalController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateAnimalDto,
   ) {
-    assertCanSetPrice(actor, dto.price);
+    assertCanSetPrice(actor, dto);
     const animal = await this.updateAnimalUseCase.execute(actor.id, id, dto);
     return this.present(animal, actor);
   }
@@ -332,6 +338,15 @@ export class AnimalController {
   }
 
   /** Ficha completa, con la miniatura de su foto principal. */
+  /** null si el usuario no ve precios; si los ve, el último tipo de cambio. */
+  private async priceContext(
+    actor: AuthenticatedUser,
+  ): Promise<PriceContext | null> {
+    if (!canSeePrice(actor)) return null;
+    const latest = await this.rates.latest();
+    return { rate: latest ? { date: latest.date, rate: latest.rate } : null };
+  }
+
   private async present(animal: Animal, actor: AuthenticatedUser) {
     const name = animal.getName();
     const [
@@ -341,6 +356,7 @@ export class AnimalController {
       withdrawal,
       nameDuplicates,
       placements,
+      price,
     ] = await Promise.all([
       this.photoUrls.primaryPhotos([animal.getId()]),
       this.weighingRepository.findSummary(animal.getId()),
@@ -354,12 +370,13 @@ export class AnimalController {
           })
         : Promise.resolve([]),
       this.animalRepository.findPlacements([animal.getId()]),
+      this.priceContext(actor),
     ]);
     return AnimalPresenter.toResponse(animal, {
       primaryPhoto: primaryPhotos.get(animal.getId()) ?? null,
       weights,
       withdrawal,
-      showPrice: canSeePrice(actor),
+      price,
       nameDuplicates,
       age: animalAge(animal),
       growth: animalGrowth(animal, weighings),
@@ -385,10 +402,10 @@ function canSeePrice(actor: AuthenticatedUser): boolean {
 
 function assertCanSetPrice(
   actor: AuthenticatedUser,
-  price: number | null | undefined,
+  dto: { price?: number | null; priceCurrency?: unknown },
 ): void {
   if (
-    price !== undefined &&
+    (dto.price !== undefined || dto.priceCurrency !== undefined) &&
     !actor.permissions.includes(PERMISSIONS.ANIMALS_SET_PRICE)
   ) {
     throw new ForbiddenException(

@@ -17,6 +17,8 @@ import { AuditModule } from './modules/audit/audit.module';
 import { ExportsModule } from './modules/exports/exports.module';
 import { IndicatorsModule } from './modules/indicators/indicators.module';
 import { HerdManagementModule } from './modules/herd-management/herd-management.module';
+import { ExchangeRatesModule } from './modules/exchange-rates/exchange-rates.module';
+import { SalesModule } from './modules/sales/sales.module';
 import { buildDataSourceOptions } from './database/database.config';
 
 @Module({
@@ -35,6 +37,8 @@ import { buildDataSourceOptions } from './database/database.config';
     ExportsModule,
     IndicatorsModule,
     HerdManagementModule,
+    ExchangeRatesModule,
+    SalesModule,
     // Carga de variables de entorno globalmente
     ConfigModule.forRoot({
       isGlobal: true,

@@ -224,6 +224,22 @@ export function classifyAge(
   };
 }
 
+/**
+ * Meses cumplidos que abarca cada etapa, ambos incluidos (`toMonths` nulo: sin límite). Recién
+ * nacido y lactante comparten el mes 0 y se separan por días (`NEWBORN_MAX_DAYS`).
+ */
+export function stageMonthRange(stage: AgeStage): MonthRange {
+  if (stage === AgeStage.NEWBORN) return { fromMonths: 0, toMonths: 0 };
+  const first = STAGE_RULES.findIndex((r) => r.stage === stage);
+  let last = first;
+  while (STAGE_RULES[last + 1]?.stage === stage) last++;
+  const next = STAGE_RULES[last + 1];
+  return {
+    fromMonths: STAGE_RULES[first].fromMonths,
+    toMonths: next ? next.fromMonths - 1 : null,
+  };
+}
+
 /** Etapas en orden de edad (para tablas y gráficos). */
 export const AGE_STAGES_IN_ORDER: AgeStage[] = [
   AgeStage.NEWBORN,

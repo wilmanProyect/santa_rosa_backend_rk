@@ -20,7 +20,7 @@ Las reglas generales (cliente HTTP, permisos, etiquetas, formato de nulos, monto
 | --- | --- | --- | --- |
 | 1 | Indicadores, edad, crecimiento y causa de muerte | Hecho | Casi completo: falta el **pico de crecimiento** |
 | 2 | Lotes y ubicaciones (corrales) | Hecho | **Listo para hacer** |
-| 3 | Comercialización de reproductores | Pendiente | Esperando backend |
+| 3 | Comercialización de reproductores | Hecho | **Listo para hacer** |
 | 4 | Inventario de insumos veterinarios | Pendiente | Esperando backend |
 | 5 | Mejora genética y plan sanitario | Pendiente | Esperando backend |
 
@@ -160,34 +160,61 @@ La cabaña separa los animales en **corrales**. El backend ya registra dónde es
 
 ---
 
-## Fase 3: Comercialización de reproductores — Esperando backend
+## Fase 3: Comercialización de reproductores — Listo para hacer
 
-Ventas por **venta directa, feria o remate**, con **comisión del vendedor** y **recibo de pago en PDF**, que reemplaza el recibo en papel.
+Ventas por **venta directa, feria o remate**, con **comisión del vendedor** y **recibo de pago en PDF**, que reemplaza el recibo en papel. La guía completa (tipos, pantallas, formulario de venta) está en [FRONTEND.md › sección 23](FRONTEND.md#23-módulo-comercialización); los endpoints, en [API.md › Comercialización](API.md#comercialización).
 
-**Pantallas nuevas**
+**Tareas**
 
-| Pantalla | Contenido |
-| --- | --- |
-| **Clientes** | Lista y formulario: persona o cabaña, CI o NIT, contacto, localidad. Ficha con el historial de compras y el saldo pendiente. |
-| **Oferta / catálogo** | Marcar animales en venta con precio de lista. Catálogo con foto principal, peso actual, peso ajustado, categoría genética, categoría de pista y genealogía resumida. Botón **"Catálogo PDF"** para ferias y remates. |
-| **Reservas** | Reservar un animal para un cliente hasta una fecha. Un animal reservado no se puede reservar ni vender a otro. |
-| **Nueva venta** | Canal (directa, feria o remate, con el nombre del evento), cliente, vendedor, fecha, líneas (animal y precio), descuento, forma de pago. Al confirmar, los animales pasan a "Vendido". |
-| **Ficha de la venta** | Número correlativo, líneas, pagos registrados, estado de cobro (pendiente, parcial, pagado). Botones: **Registrar pago**, **Recibo PDF**, **Anular** (con motivo, sin borrar). |
-| **Comisiones** | Comisiones por vendedor: por pagar y pagadas, con filtro por periodo. |
-| **Reportes de ventas** | Ventas por periodo, cliente, especie y categoría genética; precio promedio; saldos por cobrar. |
+1. **Tipos y etiquetas:** los de la sección 23.2 y las etiquetas nuevas de la sección 5.
+2. **Permisos** (`src/shared/config/permissions.ts`): `CUSTOMERS_MANAGE`, `SALES_READ`, `SALES_CREATE`, `SALES_CANCEL`, `SALES_COLLECT`, `SALES_COMMISSIONS`. Menú **Comercialización** con `sales:read`.
+3. **Clientes:** lista, formulario y ficha con sus compras y su saldo.
+4. **Oferta:** catálogo con tarjetas, "Poner en oferta" (también desde el listado de animales) y **Catálogo PDF**.
+5. **Reservas:** lista, reservar, prorrogar y cancelar.
+6. **Nueva venta** (23.4) y **ficha de la venta** (23.5): pagos, recibo PDF, anular.
+7. **Vendedores y comisiones.**
+8. **Reporte de ventas.**
+9. **Ficha del animal:** situación comercial con `GET /animals/:id/commercial`, y quitar "Venta" de "Registrar salida" (23.6).
 
-**Cambios en pantallas existentes**
+**Criterios de aceptación**
 
-- Ficha del animal: indicador "En oferta", "Reservado" o "Vendido", con enlace a la venta.
-- Salida por venta: una vez exista el módulo, **vender se hace desde la venta**, no desde el cambio de estado manual.
+- Sin `animals:read-price` no aparece ningún monto, ni en 0: la API no los envía.
+- Un doble clic en "Guardar venta" no registra dos ventas.
+- Los `warnings` de la venta se muestran como aviso: la venta ya se guardó.
+- Un `409` (animal reservado o ya vendido) conserva lo cargado en el formulario.
+- Anular una venta con pagos explica que primero hay que anular los pagos.
+- El rol Administrador recibe los permisos nuevos solo; a los demás roles hay que asignárselos.
 
-**Permisos provisionales:** `customers:manage`, `sales:read`, `sales:create`, `sales:cancel`, `sales:collect`. Los precios exigen además `animals:read-price`, que ya existe.
+### 3.1 Precios en dólares y tipo de cambio — Listo para hacer
 
-**Esperando a la cabaña:**
+Las ofertas, ventas y pagos pueden estar en Bs o en dólares, con el tipo de cambio que el personal autorizado registra cada día. Guía en [FRONTEND.md › 23.7](FRONTEND.md#237-dólares-y-tipo-de-cambio).
 
-- si aceptan **pago en cuotas o a crédito**;
-- cómo se calcula la **comisión** (porcentaje o monto fijo, igual para todos los vendedores o no);
-- los requisitos de **pista** de sus ferias, para validarlos en el catálogo.
+La API es compatible con las pantallas actuales: sin `currency`, todo sigue en Bs. Pero **los montos ya no son siempre en Bs**: hasta terminar la tarea 2, una oferta o venta en dólares cargada por otro medio se vería como si fuera en bolivianos.
+
+1. **Tipos y permiso:** `Currency`, `ExchangeRate`, `CurrentExchangeRate`, los campos nuevos de la sección 23.2 y `EXCHANGE_RATES_MANAGE`.
+2. **Formato:** un solo `formatMoney(amount, currency)` en lugar del "Bs" fijo de las pantallas de comercialización.
+3. **Tipo de cambio:** aviso del día, pantalla con historial y diálogo para registrar o corregir.
+4. **Selector de moneda** en poner en oferta, editar oferta, nueva venta y registrar pago, con el equivalente en vivo.
+5. **Precio del animal en dólares:** selector `Bs | USD` en el formulario del animal y, en la ficha y el listado, el precio en su moneda con su equivalente en Bs (`priceBs`). Ver [FRONTEND.md › Precio](FRONTEND.md#precio-dato-reservado).
+
+**Criterios de aceptación**
+
+- Sin el tipo de cambio del día no se puede vender en dólares, y el mensaje dice cómo resolverlo.
+- Una venta de USD 1.000 pagada en Bs con "Pagar todo" queda con saldo 0.
+- Corregir el tipo de cambio no cambia las ventas anteriores.
+- Un usuario sin `exchange-rates:manage` ve el tipo de cambio, pero no puede editarlo.
+- Un animal con precio de USD 800 y tipo de cambio 9,97 muestra "≈ Bs 7.976,00"; al ponerlo en oferta sin escribir precio, la oferta queda en USD 800.
+
+**Confirmado con la cabaña:**
+
+- **Deuda en dólares:** sigue en dólares y cada pago se convierte con el tipo de cambio del día en que se paga.
+- **Precio del animal:** en Bs o en dólares, con su equivalente en Bs al tipo de cambio registrado.
+
+**Esperando a la cabaña** (no bloquea):
+
+- **Crédito o cuotas:** la API acepta pagos parciales y una fecha límite por venta; no hay plan de cuotas con varias fechas.
+- **Comisión:** porcentaje o monto fijo **por venta**, configurable por vendedor. Falta confirmar que así la pagan.
+- **Requisitos de pista** de cada feria, para validarlos en el catálogo.
 
 ---
 

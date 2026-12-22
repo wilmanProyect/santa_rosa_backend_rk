@@ -1,8 +1,12 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsEnum,
+  IsInt,
   IsOptional,
+  Max,
+  Min,
   IsString,
   IsUUID,
   MaxLength,
@@ -15,6 +19,7 @@ import {
   Sex,
   Species,
 } from '../../domain/enums/animal.enums';
+import { AgeStage } from '../../domain/animal-age';
 
 export class ListAnimalsQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional({
@@ -104,4 +109,38 @@ export class ListAnimalsQueryDto extends PaginationQueryDto {
   @IsBoolean()
   @IsOptional()
   unplaced?: boolean;
+
+  @ApiPropertyOptional({
+    enum: AgeStage,
+    description:
+      'Etapa por edad: a hoy si está en la cabaña, a la fecha de salida si salió',
+  })
+  @IsEnum(AgeStage)
+  @IsOptional()
+  ageStage?: AgeStage;
+
+  @ApiPropertyOptional({
+    minimum: 0,
+    maximum: 600,
+    description: 'Edad mínima en meses cumplidos (incluida)',
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(600)
+  @IsOptional()
+  minAgeMonths?: number;
+
+  @ApiPropertyOptional({
+    minimum: 0,
+    maximum: 600,
+    description:
+      'Edad máxima en meses cumplidos (incluida: 12 abarca hasta el día antes de cumplir 13)',
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(600)
+  @IsOptional()
+  maxAgeMonths?: number;
 }

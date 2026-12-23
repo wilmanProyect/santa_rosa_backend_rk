@@ -229,6 +229,7 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `DELETE` | [`/exchange-rates/:date`](#tipo-de-cambio-exchange-rates) | `exchange-rates:manage` |
 | `GET` | [`/customers`](#clientes-customers) | `sales:read` |
 | `GET` | [`/customers/:id`](#clientes-customers) | `sales:read` |
+| `GET` | [`/customers/:id/statement.pdf`](#estado-de-cuenta) | `sales:read` + `animals:read-price` |
 | `POST` | [`/customers`](#clientes-customers) | `customers:manage` |
 | `PATCH` | [`/customers/:id`](#clientes-customers) | `customers:manage` |
 | `DELETE` | [`/customers/:id`](#clientes-customers) | `customers:manage` |
@@ -254,6 +255,7 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `POST` | [`/sales/:id/payments`](#pagos) | `sales:collect` + `animals:read-price` |
 | `POST` | [`/sales/:id/payments/:paymentId/void`](#pagos) | `sales:collect` + `animals:read-price` |
 | `GET` | [`/sales/:id/payments/:paymentId/receipt.pdf`](#pagos) | `sales:read` + `animals:read-price` |
+| `GET` | [`/sales/:id/statement.pdf`](#estado-de-cuenta) | `sales:read` + `animals:read-price` |
 | `POST` | [`/sales/payment-proofs`](#comprobantes-de-pago) | `sales:collect` |
 | `GET` | [`/sales/:id/payments/:paymentId/proof`](#comprobantes-de-pago) | `sales:read` |
 | `POST` | [`/sales/:id/refunds`](#devolución-de-dinero) | `sales:collect` + `animals:read-price` |
@@ -2942,6 +2944,25 @@ Campos del pago: `amount` **\*** (no mayor que el saldo, `400`), `currency` (por
 - `discount`: descuento hecho al cobrar, en la moneda de la venta. Baja el saldo y sale en el recibo. `amount + discount` no puede pasar del saldo.
 - **Anular:** solo quien lo registró y en los 20 minutos siguientes, o con `sales:override` (`403`). Para cambiar el comprobante, anule el pago y regístrelo de nuevo.
 - El recibo muestra el descuento, la nota del tipo de cambio de crédito y el avance del plan de pagos (cuotas pagadas y la próxima o la vencida).
+
+### Estado de cuenta
+
+| Método | Permiso | Descripción |
+| --- | --- | --- |
+| `GET /sales/:id/statement.pdf` | `sales:read` + `animals:read-price` | Estado de cuenta de una venta, a hoy (A4). |
+| `GET /customers/:id/statement.pdf` | `sales:read` + `animals:read-price` | Estado de cuenta de un cliente, a hoy (A4). |
+
+**De una venta:** cabecera con el cliente; total debe, total haber y saldo (deudor o acreedor); libro de la cuenta en formato contable, en orden de fecha: Fecha · Documento (Venta N, Recibo 00006, Cuota N, Devolución) · Concepto · **Debe** · **Haber** · Saldo, con el saldo después de cada asiento marcado **D** (deudor: el cliente debe) o **A** (acreedor: a favor del cliente) y la fila de sumas; y el **plan de pagos** (si es a crédito) con el estado de cada cuota. Los movimientos son:
+
+- Debe: la venta (subtotal menos descuento), el interés del crédito, cada recargo por mora (en la fecha en que se aplicó), la multa y los daños de una devolución, y el dinero devuelto al cliente.
+- Haber: cada cobro (con su n.º de recibo, forma de pago, referencia y, si se pagó en otra moneda, el monto y el tipo de cambio), el descuento hecho en un pago y lo que baja la deuda una devolución.
+- Los pagos anulados no aparecen. El saldo final es el mismo `balance` de la venta. Los importes de las tablas van sin símbolo; la moneda está en el encabezado de cada columna. El plan de pagos muestra importe, recargo (si hay), amortizado, pendiente y estado, con fila de sumas.
+
+`400` si la venta está anulada. `404` si no existe o, sin `sales:read-all`, si no es del usuario.
+
+**De un cliente:** una cuenta por moneda (bolivianos y dólares no se suman entre sí), cada una con su resumen (ventas, total debe, total haber y saldo) y la lista de sus ventas vigentes (las anuladas no salen) con Debe (total), Haber (cobrado más descuentos), Saldo D/A y estado (Pagada, Pendiente, Vencida o A favor) y, después, los movimientos y el plan de pagos de cada venta con saldo distinto de 0. Sin `sales:read-all`, solo las ventas del usuario. `404` si el cliente no existe.
+
+Los dos se piden como los recibos (`fetch` con el token y se abre el blob) y se generan en el momento (`Cache-Control: no-store`).
 
 ### Comprobantes de pago
 

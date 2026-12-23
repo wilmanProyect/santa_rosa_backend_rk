@@ -3130,7 +3130,7 @@ Las etiquetas están en la [sección 5](#5-etiquetas-de-los-valores-fijos).
 | **Poner en oferta** | `POST /sale-offers` | Selección de animales vivos con su precio (por defecto, el del animal). También como acción masiva en el listado de animales. |
 | **Catálogo PDF** | `GET /sale-offers/catalog.pdf` | Diálogo: título, especie, sexo, "Incluir precios", "Incluir reservados". |
 | **Reservas** | `GET /reservations` | Animal, cliente, vence, estado. Acciones en las activas: prorrogar, cancelar (con motivo), vender. |
-| **Clientes** | `GET /customers` | Lista con búsqueda; formulario; ficha con `summary` (compras, total, saldo) y sus ventas. Permita crear un cliente sin salir de Nueva venta o Reservar. |
+| **Clientes** | `GET /customers` | Lista con búsqueda; formulario; ficha con `summary` (compras, total, saldo) y sus ventas. Botón **"Estado de cuenta"** (con `animals:read-price`): `GET /customers/:id/statement.pdf`. Permita crear un cliente sin salir de Nueva venta o Reservar. |
 | **Vendedores y comisiones** | `GET /sellers`, `GET /sales/commissions` | Totales por pagar y pagadas, por vendedor, y el detalle de ventas con "Marcar como pagada" y "Quitar pago". Alta y edición de vendedores. |
 | **Tipo de cambio** | `GET /exchange-rates/current`, `GET /exchange-rates` | El de hoy, el historial con quién lo cargó y el formulario. Ver [23.7](#237-dólares-y-tipo-de-cambio). |
 | **Reporte de ventas** | `GET /sales/report` | Todo en Bs. Totales, evolución mensual y desglose por canal, evento, cliente, especie y categoría genética. |
@@ -3151,6 +3151,7 @@ Las etiquetas están en la [sección 5](#5-etiquetas-de-los-valores-fijos).
 
 - **Registrar pago** (`sales:collect` + `animals:read-price`): si hay saldo. Monto por defecto: el saldo. Después, abra el recibo.
 - **Recibo PDF:** por cada pago. Ábralo con `fetch` + blob, como el certificado (necesita el token).
+- **Estado de cuenta** (`animals:read-price`, venta no anulada): `GET /sales/:id/statement.pdf`, abierto igual que el recibo. Movimientos con saldo y plan de cuotas.
 - **Anular pago** (si `canVoid`): pide el motivo. El pago sigue en la lista, tachado, con su motivo.
 - **Anular venta** (`sales:cancel`, si `canModify`): pide el motivo y confirma "Los animales vuelven al inventario". Si tiene pagos vigentes o la comisión pagada, la API responde `409`: explique qué anular primero.
 - **Editar:** notas y plazo de devolución, si `canModify`.

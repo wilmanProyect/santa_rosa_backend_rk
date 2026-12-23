@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -11,7 +12,12 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiProduces,
+  ApiTags,
+} from '@nestjs/swagger';
 import { PERMISSIONS } from '@modules/roles-permissions/domain/permission-catalog';
 import { RequirePermissions } from '@modules/auth/infrastructure/decorators/require-permissions.decorator';
 import { CurrentUser } from '@modules/auth/infrastructure/decorators/current-user.decorator';
@@ -19,6 +25,7 @@ import type { AuthenticatedUser } from '@modules/auth/domain/authenticated-user'
 import { CustomersService } from '../../application/customers.service';
 import { SalesService } from '../../application/sales.service';
 import type { SellerView } from '../../application/sales.views';
+import { pdfFile } from './offer.controller';
 import {
   CreateCustomerDto,
   CreateSellerDto,
@@ -52,6 +59,21 @@ export class CustomerController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.sales.customerDetail(actor, id);
+  }
+
+  @Get(':id/statement.pdf')
+  @RequirePermissions(PERMISSIONS.SALES_READ, PERMISSIONS.ANIMALS_READ_PRICE)
+  @Header('Cache-Control', 'no-store')
+  @ApiProduces('application/pdf')
+  @ApiOperation({
+    summary:
+      'Estado de cuenta del cliente en PDF (ventas vigentes, saldos por moneda y detalle)',
+  })
+  async statement(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return pdfFile(await this.sales.customerStatement(actor, id));
   }
 
   @Post()

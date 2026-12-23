@@ -265,6 +265,21 @@ export class SaleController {
     return pdfFile(await this.service.receipt(actor, id, paymentId));
   }
 
+  @Get('sales/:id/statement.pdf')
+  @RequirePermissions(PERMISSIONS.SALES_READ, PERMISSIONS.ANIMALS_READ_PRICE)
+  @Header('Cache-Control', 'no-store')
+  @ApiProduces('application/pdf')
+  @ApiOperation({
+    summary:
+      'Estado de cuenta de la venta en PDF (movimientos con saldo y cuotas)',
+  })
+  async statement(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return pdfFile(await this.service.statement(actor, id));
+  }
+
   // ---------- Comisión ----------
 
   @Post('sales/:id/commission-payment')

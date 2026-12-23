@@ -265,6 +265,22 @@ export class SaleRepository {
     );
   }
 
+  /** Recargos por mora aplicados, con la fecha en que se aplicaron. */
+  findLateFees(
+    saleId: string,
+  ): Promise<
+    { number: number; dueOn: string; lateFee: number; appliedOn: string }[]
+  > {
+    return this.db.query(
+      `SELECT number, due_on::text AS "dueOn", late_fee::float8 AS "lateFee",
+              late_fee_applied_on::text AS "appliedOn"
+         FROM sale_installments
+        WHERE sale_id = $1 AND late_fee > 0 AND late_fee_applied_on IS NOT NULL
+        ORDER BY number`,
+      [saleId],
+    );
+  }
+
   findReturns(saleId: string): Promise<ReturnRow[]> {
     return this.db.query<ReturnRow[]>(
       `SELECT r.id, r.returned_on::text AS "returnedOn", r.reason,

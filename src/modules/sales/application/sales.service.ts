@@ -49,6 +49,7 @@ import {
   returnDeadline,
 } from '../domain/credit-rules';
 import { SalesReport, salesReport } from '../domain/sales-report';
+import { saleStatement } from '../domain/account-statement';
 import {
   CommissionType,
   PaymentKind,
@@ -61,7 +62,11 @@ import {
   PaymentData,
   SaleRepository,
 } from '../infrastructure/persistence/sale.repository';
-import { SalesPdfRenderer } from '../infrastructure/pdf/sales-pdf.renderer';
+import {
+  CustomerStatementTotals,
+  SalesPdfRenderer,
+  StatementBlock,
+} from '../infrastructure/pdf/sales-pdf.renderer';
 import { CustomersService, cleanText } from './customers.service';
 import { OffersService, canSeeAmounts } from './offers.service';
 import type { CommissionDto } from './dtos/commission.dto';
@@ -703,6 +708,115 @@ export class SalesService {
     return {
       fileName: `recibo-${String(payment.receiptNumber).padStart(5, '0')}.pdf`,
       content,
+    };
+  }
+
+  // ---------- Estado de cuenta ----------
+
+  /** Estado de cuenta de una venta, a hoy, en PDF. */
+  async statement(
+    actor: Actor,
+    saleId: string,
+  ): Promise<{ fileName: string; content: Buffer }> {
+    const sale = await this.find(actor, saleId);
+    if (sale.cancelledAt) {
+      throw new DomainError(
+        `La venta N.º ${sale.number} está anulada: no tiene estado de cuenta`,
+      );
+    }
+    const date = today();
+    const content = await this.pdf.saleStatement({
+      farm: farmProfile(this.config),
+      customer: await this.customers.get(sale.customer.id),
+      date,
+      block: await this.statementBlock(sale, date),
+    });
+    return { fileName: `estado-de-cuenta-venta-${sale.number}.pdf`, content };
+  }
+
+  /**
+   * Estado de cuenta de un cliente, a hoy, en PDF: sus ventas vigentes y el
+   * detalle de las que tienen saldo. Sin sales:read-all, solo las propias.
+   */
+  async customerStatement(
+    actor: Actor,
+    customerId: string,
+  ): Promise<{ fileName: string; content: Buffer }> {
+    const customer = await this.customers.get(customerId);
+    const sales = (
+      await this.repository.findAll({
+        customerId,
+        ownerUserId: ownerFilter(actor),
+      })
+    )
+      .filter((s) => !s.cancelledAt)
+      .sort((a, b) => a.soldOn.localeCompare(b.soldOn) || a.number - b.number);
+    const date = today();
+    const totals: Partial<Record<Currency, CustomerStatementTotals>> = {};
+    for (const sale of sales) {
+      const t = (totals[sale.currency] ??= {
+        sales: 0,
+        total: 0,
+        paid: 0,
+        balance: 0,
+      });
+      t.sales += 1;
+      t.total = sumAmounts([t.total, sale.total]);
+      t.paid = sumAmounts([t.paid, sale.paid, sale.discounts]);
+      t.balance = sumAmounts([t.balance, saleBalance(sale)]);
+    }
+    const details: StatementBlock[] = [];
+    for (const sale of sales.filter((s) => toCents(saleBalance(s)) !== 0)) {
+      details.push(await this.statementBlock(sale, date));
+    }
+    const content = await this.pdf.customerStatement({
+      farm: farmProfile(this.config),
+      customer,
+      date,
+      sales: sales.map((sale) => ({
+        sale,
+        settled: sumAmounts([sale.paid, sale.discounts]),
+        balance: saleBalance(sale),
+      })),
+      totals,
+      details,
+    });
+    const slug =
+      customer.name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 40) || 'cliente';
+    return { fileName: `estado-de-cuenta-${slug}.pdf`, content };
+  }
+
+  private async statementBlock(
+    sale: SaleRow,
+    date: string,
+  ): Promise<StatementBlock> {
+    const [lines, payments, returns, installments, lateFees] =
+      await Promise.all([
+        this.repository.findLines(sale.id),
+        this.repository.findPayments(sale.id),
+        this.repository.findReturns(sale.id),
+        this.repository.findInstallments(sale.id),
+        this.repository.findLateFees(sale.id),
+      ]);
+    return {
+      sale,
+      statement: saleStatement({
+        sale: { ...sale, animals: lines.length },
+        payments,
+        returns,
+        lateFees,
+      }),
+      installments: installmentStates(
+        installments,
+        sale.paid + sale.discounts,
+        date,
+      ),
     };
   }
 

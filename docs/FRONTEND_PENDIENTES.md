@@ -255,6 +255,16 @@ Cada vendedor vende con su usuario; los pagos por QR o transferencia llevan comp
 - **Tipo de cambio en crédito:** el del contrato, salvo que el del día sea menor.
 - **Devolución:** parcial, con multa sobre el precio del animal devuelto; se anula su comisión; el vendedor también puede, con justificación.
 
+### 3.3 Estado de cuenta en PDF — Implementada (falta probarla en el navegador)
+
+Botón **"Estado de cuenta"** en la ficha de la venta (`GET /sales/:id/statement.pdf`, no en las anuladas) y en la ficha del cliente (`GET /customers/:id/statement.pdf`). Los dos con `animals:read-price`, abiertos con `fetch` + blob como el recibo. Detalle en [API.md › Estado de cuenta](API.md#estado-de-cuenta).
+
+**Criterios de aceptación**
+
+- El saldo final del estado de cuenta de una venta es el mismo que muestra la ficha.
+- Un pago anulado no aparece en los movimientos.
+- En el del cliente, los saldos en Bs y en dólares salen por separado.
+
 ---
 
 ## Fase 4: Inventario de insumos veterinarios — Esperando backend

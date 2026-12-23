@@ -10,7 +10,11 @@ import {
   SPECIES_LABEL,
 } from '@modules/animals/infrastructure/certificates/certificate-labels';
 import type { ExchangeRateView } from '@modules/exchange-rates/application/exchange-rates.service';
-import { Currency, convert } from '@modules/exchange-rates/domain/currency';
+import {
+  CURRENCY_SYMBOL,
+  Currency,
+  convert,
+} from '@modules/exchange-rates/domain/currency';
 import type {
   CustomerView,
   OfferRow,
@@ -22,6 +26,7 @@ import type {
 import {
   PAYMENT_METHOD_LABEL,
   SALE_CHANNEL_LABEL,
+  formatAmount,
   formatMoney,
   formatRate,
   fromCents,
@@ -35,6 +40,7 @@ import {
   SaleChannel,
 } from '../../domain/sales.enums';
 import type { InstallmentState } from '../../domain/credit-rules';
+import type { SaleStatement } from '../../domain/account-statement';
 
 type Doc = PDFKit.PDFDocument;
 
@@ -64,6 +70,40 @@ export interface CatalogData {
   rate: Pick<ExchangeRateView, 'date' | 'rate'> | null;
   animals: CatalogAnimal[];
   photos: Map<string, Buffer>;
+}
+
+/** Una venta en el estado de cuenta: sus movimientos y su plan de cuotas. */
+export interface StatementBlock {
+  sale: SaleRow;
+  statement: SaleStatement;
+  installments: InstallmentState[];
+}
+
+export interface SaleStatementData {
+  farm: CertificateFarm;
+  customer: CustomerView;
+  /** Fecha del estado de cuenta (hoy). */
+  date: string;
+  block: StatementBlock;
+}
+
+export interface CustomerStatementTotals {
+  sales: number;
+  total: number;
+  paid: number;
+  balance: number;
+}
+
+export interface CustomerStatementData {
+  farm: CertificateFarm;
+  customer: CustomerView;
+  date: string;
+  /** Ventas vigentes (no anuladas), de la más antigua a la más nueva. */
+  sales: { sale: SaleRow; settled: number; balance: number }[];
+  /** Sumas por moneda; solo las monedas con ventas. */
+  totals: Partial<Record<Currency, CustomerStatementTotals>>;
+  /** Detalle de las ventas con saldo distinto de 0. */
+  details: StatementBlock[];
 }
 
 const COLOR = {
@@ -118,6 +158,32 @@ export class SalesPdfRenderer {
       { size: 'A5', layout: 'landscape', title: `Recibo ${number}` },
       data.farm,
       (doc) => writeReceipt(doc, data),
+    );
+  }
+
+  /** Estado de cuenta de una venta: movimientos con saldo y cuotas. */
+  saleStatement(data: SaleStatementData): Promise<Buffer> {
+    return build(
+      {
+        size: 'A4',
+        layout: 'portrait',
+        title: `Estado de cuenta, venta N.º ${data.block.sale.number}`,
+      },
+      data.farm,
+      (doc) => writeSaleStatement(doc, data),
+    );
+  }
+
+  /** Estado de cuenta de un cliente: todas sus ventas y lo que debe. */
+  customerStatement(data: CustomerStatementData): Promise<Buffer> {
+    return build(
+      {
+        size: 'A4',
+        layout: 'portrait',
+        title: `Estado de cuenta de ${data.customer.name}`,
+      },
+      data.farm,
+      (doc) => writeCustomerStatement(doc, data),
     );
   }
 
@@ -641,4 +707,498 @@ function formatMonths(months: number): string {
   const years = Math.floor(months / 12);
   const rest = months % 12;
   return `${years} años${rest ? ` y ${rest} ${rest === 1 ? 'mes' : 'meses'}` : ''}`;
+}
+
+// ---------- Estado de cuenta ----------
+
+/** Donde termina el contenido: debajo va el pie de página. */
+const STATEMENT_BOTTOM = 790;
+
+const INSTALLMENT_STATUS_LABEL: Record<InstallmentStatus, string> = {
+  [InstallmentStatus.PENDING]: 'Pendiente',
+  [InstallmentStatus.PARTIAL]: 'Pago parcial',
+  [InstallmentStatus.PAID]: 'Pagada',
+  [InstallmentStatus.OVERDUE]: 'Vencida',
+  [InstallmentStatus.CANCELLED]: 'Anulada',
+};
+
+interface Column {
+  title: string;
+  width: number;
+  align?: 'left' | 'right' | 'center';
+}
+
+/** Escribe hacia abajo y pasa de página cuando no queda lugar. */
+class Flow {
+  y: number;
+
+  constructor(
+    readonly doc: Doc,
+    private readonly header: () => number,
+  ) {
+    this.y = header();
+  }
+
+  get width() {
+    return this.doc.page.width - MARGIN * 2;
+  }
+
+  /** Página nueva si no entran `height` puntos; `repeat` vuelve a dibujar el encabezado de la tabla. */
+  ensure(height: number, repeat?: () => void): void {
+    if (this.y + height <= STATEMENT_BOTTOM) return;
+    this.doc.addPage();
+    this.y = this.header();
+    repeat?.();
+  }
+
+  title(value: string): void {
+    this.ensure(40);
+    this.y += 6;
+    text(this.doc, value, MARGIN, this.y, {
+      size: 12,
+      bold: true,
+      color: COLOR.green,
+    });
+    this.y += 18;
+  }
+
+  note(value: string): void {
+    const height = this.measure(value, this.width, 9) + 3;
+    this.ensure(height);
+    text(this.doc, value, MARGIN, this.y, {
+      size: 9,
+      color: COLOR.muted,
+      width: this.width,
+    });
+    this.y += height;
+  }
+
+  measure(value: string, width: number, size: number, bold = false): number {
+    return this.doc
+      .font(bold ? FONT.bold : FONT.regular)
+      .fontSize(size)
+      .heightOfString(value, { width });
+  }
+
+  /** Tabla con encabezado repetido en cada página; el alto de la fila se ajusta al texto. */
+  table(
+    columns: Column[],
+    rows: string[][],
+    options: { bold?: (row: number) => boolean } = {},
+  ): void {
+    const pad = 4;
+    const head = () => {
+      this.doc.rect(MARGIN, this.y, this.width, 16).fill(COLOR.green);
+      let x = MARGIN;
+      for (const column of columns) {
+        text(this.doc, column.title, x + pad, this.y + 4, {
+          size: 8.5,
+          bold: true,
+          color: '#ffffff',
+          width: column.width - pad * 2,
+          align: column.align ?? 'left',
+        });
+        x += column.width;
+      }
+      this.y += 16;
+    };
+    this.ensure(16 + 16);
+    head();
+    rows.forEach((row, i) => {
+      const bold = options.bold?.(i) ?? false;
+      const height =
+        Math.max(
+          ...row.map((cell, c) =>
+            this.measure(cell, columns[c].width - pad * 2, 9, bold),
+          ),
+        ) + 6;
+      this.ensure(height, head);
+      if (i % 2 === 1) {
+        this.doc.rect(MARGIN, this.y, this.width, height).fill(COLOR.panel);
+      }
+      let x = MARGIN;
+      row.forEach((cell, c) => {
+        text(this.doc, cell, x + pad, this.y + 3, {
+          size: 9,
+          bold,
+          width: columns[c].width - pad * 2,
+          align: columns[c].align ?? 'left',
+        });
+        x += columns[c].width;
+      });
+      this.y += height;
+    });
+    this.doc
+      .lineWidth(0.5)
+      .strokeColor(COLOR.border)
+      .moveTo(MARGIN, this.y)
+      .lineTo(MARGIN + this.width, this.y)
+      .stroke();
+    this.y += 8;
+  }
+
+  /** Recuadro con varios montos uno al lado del otro. */
+  figures(items: [string, string][]): void {
+    this.ensure(46);
+    const width = this.width / items.length;
+    this.doc
+      .roundedRect(MARGIN, this.y, this.width, 38, 4)
+      .fillAndStroke(COLOR.panel, COLOR.border);
+    items.forEach(([label, value], i) => {
+      const x = MARGIN + width * i;
+      text(this.doc, label, x, this.y + 6, {
+        size: 8.5,
+        color: COLOR.muted,
+        width,
+        align: 'center',
+      });
+      text(this.doc, value, x, this.y + 18, {
+        size: 11.5,
+        bold: true,
+        width,
+        align: 'center',
+      });
+    });
+    this.y += 46;
+  }
+}
+
+function statementHeader(
+  doc: Doc,
+  farm: CertificateFarm,
+  customer: CustomerView,
+  date: string,
+  subtitle: string,
+): number {
+  const right = doc.page.width - MARGIN;
+  doc.image(farmLogo(), MARGIN, 18, { width: 84 });
+  text(doc, farm.name.toUpperCase(), 132, 26, {
+    size: 14,
+    bold: true,
+    color: COLOR.green,
+    width: right - 132 - 190,
+    height: 18,
+  });
+  text(doc, [farm.locality, farm.region].filter(Boolean).join(', '), 132, 44, {
+    size: 9,
+    color: COLOR.muted,
+  });
+  if (farm.phone) {
+    text(doc, `Tel. ${farm.phone}`, 132, 56, { size: 9, color: COLOR.muted });
+  }
+  text(doc, 'ESTADO DE CUENTA', right - 190, 26, {
+    size: 15,
+    bold: true,
+    color: COLOR.green,
+    width: 190,
+    align: 'right',
+  });
+  text(doc, subtitle, right - 190, 45, {
+    size: 11,
+    bold: true,
+    width: 190,
+    align: 'right',
+  });
+  text(doc, `Al ${formatDate(date)}`, right - 190, 62, {
+    size: 10,
+    width: 190,
+    align: 'right',
+  });
+  doc
+    .lineWidth(1.5)
+    .strokeColor(COLOR.gold)
+    .moveTo(MARGIN, 86)
+    .lineTo(right, 86)
+    .stroke();
+  const document =
+    customer.documentType && customer.documentNumber
+      ? `  ·  ${DOCUMENT_LABEL[customer.documentType]} ${customer.documentNumber}`
+      : '';
+  const contact = [
+    customer.phone && `Tel. ${customer.phone}`,
+    customer.locality,
+  ]
+    .filter(Boolean)
+    .join('  ·  ');
+  text(doc, 'Cliente:', MARGIN, 94, { size: 10, bold: true });
+  text(doc, `${customer.name}${document}`, MARGIN + 48, 94, {
+    size: 10,
+    width: right - MARGIN - 48,
+    height: 12,
+  });
+  if (contact) {
+    text(doc, contact, MARGIN + 48, 107, {
+      size: 9,
+      color: COLOR.muted,
+      width: right - MARGIN - 48,
+      height: 11,
+    });
+  }
+  return contact ? 124 : 112;
+}
+
+function statementFooter(doc: Doc, farm: CertificateFarm): void {
+  const { count } = doc.bufferedPageRange();
+  for (let page = 0; page < count; page++) {
+    doc.switchToPage(page);
+    const footer = [farm.name, farm.phone && `Tel. ${farm.phone}`]
+      .filter(Boolean)
+      .join('  ·  ');
+    text(doc, footer, MARGIN, 808, { size: 9, color: COLOR.muted });
+    text(doc, `Página ${page + 1} de ${count}`, MARGIN, 808, {
+      size: 9,
+      color: COLOR.muted,
+      width: doc.page.width - MARGIN * 2,
+      align: 'right',
+    });
+  }
+}
+
+const saleLabel = (sale: SaleRow) =>
+  `Venta N.º ${sale.number} del ${formatDate(sale.soldOn)}${
+    sale.channel === SaleChannel.DIRECT
+      ? ''
+      : ` (${SALE_CHANNEL_LABEL[sale.channel]}: ${sale.eventName})`
+  }`;
+
+const CURRENCY_NAME: Record<Currency, string> = {
+  [Currency.BOB]: 'bolivianos',
+  [Currency.USD]: 'dólares',
+};
+
+/** Importe sin símbolo (la moneda va en el encabezado); vacío si es 0. */
+const amount = (value: number) =>
+  toCents(value) === 0 ? '' : formatAmount(value);
+
+/** Saldo con su naturaleza: "1.000,00 D" (deudor) o "200,00 A" (acreedor). */
+const side = (balance: number) =>
+  toCents(balance) === 0
+    ? '0,00'
+    : `${formatAmount(Math.abs(balance))} ${balance > 0 ? 'D' : 'A'}`;
+
+/** "Saldo deudor" o "Saldo acreedor", para los recuadros. */
+const balanceLabel = (balance: number) =>
+  balance < 0 ? 'Saldo acreedor (a favor)' : 'Saldo deudor';
+
+const LEGEND =
+  'Debe: lo que se carga al cliente. Haber: lo que se le abona. Saldo D: deudor (el cliente debe); A: acreedor (a favor del cliente).';
+
+/** Libro de la cuenta y plan de pagos de una venta. */
+function writeStatementBlock(flow: Flow, block: StatementBlock): void {
+  const { sale, statement, installments } = block;
+  const symbol = CURRENCY_SYMBOL[sale.currency];
+  const fixed = 54 + 66 + 74 + 74 + 84;
+  flow.table(
+    [
+      { title: 'Fecha', width: 54 },
+      { title: 'Documento', width: 66 },
+      { title: 'Concepto', width: flow.width - fixed },
+      { title: `Debe (${symbol})`, width: 74, align: 'right' },
+      { title: `Haber (${symbol})`, width: 74, align: 'right' },
+      { title: `Saldo (${symbol})`, width: 84, align: 'right' },
+    ],
+    [
+      ...statement.entries.map((e) => [
+        formatDate(e.date),
+        e.document,
+        e.description,
+        amount(e.debit),
+        amount(e.credit),
+        side(e.balance),
+      ]),
+      [
+        '',
+        '',
+        'Sumas',
+        formatAmount(statement.totals.debit),
+        formatAmount(statement.totals.credit),
+        side(statement.totals.balance),
+      ],
+    ],
+    { bold: (row) => row === statement.entries.length },
+  );
+
+  const plan = installments.filter(
+    (i) => i.status !== InstallmentStatus.CANCELLED,
+  );
+  if (plan.length === 0) return;
+  flow.ensure(60);
+  text(flow.doc, 'Plan de pagos', MARGIN, flow.y, {
+    size: 10.5,
+    bold: true,
+    color: COLOR.green,
+  });
+  flow.y += 15;
+  const lateFees = plan.some((i) => i.lateFee > 0);
+  const columns: Column[] = [
+    { title: 'Cuota', width: 52 },
+    { title: 'Vencimiento', width: 70 },
+    { title: `Importe (${symbol})`, width: 80, align: 'right' },
+    ...(lateFees
+      ? [{ title: `Recargo (${symbol})`, width: 74, align: 'right' as const }]
+      : []),
+    { title: `Amortizado (${symbol})`, width: 86, align: 'right' },
+    { title: `Pendiente (${symbol})`, width: 84, align: 'right' },
+  ];
+  columns.push({
+    title: 'Estado',
+    width: flow.width - columns.reduce((sum, c) => sum + c.width, 0),
+  });
+  flow.table(
+    columns,
+    [
+      ...plan.map((i) => [
+        i.number === 0 ? 'Inicial' : String(i.number),
+        formatDate(i.dueOn),
+        formatAmount(i.amount),
+        ...(lateFees ? [amount(i.lateFee)] : []),
+        formatAmount(i.covered),
+        formatAmount(i.pending),
+        INSTALLMENT_STATUS_LABEL[i.status],
+      ]),
+      [
+        '',
+        'Sumas',
+        formatAmount(
+          fromCents(plan.reduce((t, i) => t + toCents(i.amount), 0)),
+        ),
+        ...(lateFees
+          ? [
+              formatAmount(
+                fromCents(plan.reduce((t, i) => t + toCents(i.lateFee), 0)),
+              ),
+            ]
+          : []),
+        formatAmount(
+          fromCents(plan.reduce((t, i) => t + toCents(i.covered), 0)),
+        ),
+        formatAmount(
+          fromCents(plan.reduce((t, i) => t + toCents(i.pending), 0)),
+        ),
+        '',
+      ],
+    ],
+    { bold: (row) => row === plan.length },
+  );
+}
+
+function writeSaleStatement(doc: Doc, data: SaleStatementData): void {
+  const { sale, statement } = data.block;
+  const flow = new Flow(doc, () =>
+    statementHeader(
+      doc,
+      data.farm,
+      data.customer,
+      data.date,
+      `Venta N.º ${sale.number}`,
+    ),
+  );
+  const facts = [
+    saleLabel(sale),
+    sale.animals === 1 ? '1 animal' : `${sale.animals} animales`,
+    sale.isCredit ? 'a crédito' : 'al contado',
+    `en ${CURRENCY_NAME[sale.currency]}`,
+    sale.exchangeRate !== null
+      ? `tipo de cambio Bs ${formatRate(sale.exchangeRate)}`
+      : null,
+    sale.seller ? `vendedor: ${sale.seller.name}` : null,
+  ]
+    .filter(Boolean)
+    .join('  ·  ');
+  flow.note(facts);
+  flow.y += 4;
+  const { debit, credit, balance } = statement.totals;
+  flow.figures([
+    ['Total debe', formatMoney(debit, sale.currency)],
+    ['Total haber', formatMoney(credit, sale.currency)],
+    [balanceLabel(balance), formatMoney(Math.abs(balance), sale.currency)],
+  ]);
+  flow.title('Movimientos de la cuenta');
+  writeStatementBlock(flow, data.block);
+  flow.note(LEGEND);
+  statementFooter(doc, data.farm);
+}
+
+function writeCustomerStatement(doc: Doc, data: CustomerStatementData): void {
+  const count = data.sales.length;
+  const flow = new Flow(doc, () =>
+    statementHeader(
+      doc,
+      data.farm,
+      data.customer,
+      data.date,
+      count === 1 ? '1 venta' : `${count} ventas`,
+    ),
+  );
+  if (count === 0) {
+    flow.note('El cliente no tiene ventas vigentes.');
+    statementFooter(doc, data.farm);
+    return;
+  }
+
+  // Bolivianos y dólares no se suman: un resumen y una tabla por moneda.
+  const currencies = [Currency.BOB, Currency.USD].filter((c) => data.totals[c]);
+  for (const currency of currencies) {
+    const t = data.totals[currency]!;
+    const symbol = CURRENCY_SYMBOL[currency];
+    flow.title(`Cuenta en ${CURRENCY_NAME[currency]}`);
+    flow.figures([
+      ['Ventas', String(t.sales)],
+      ['Total debe', formatMoney(t.total, currency)],
+      ['Total haber', formatMoney(t.paid, currency)],
+      [balanceLabel(t.balance), formatMoney(Math.abs(t.balance), currency)],
+    ]);
+    const rows = data.sales.filter((s) => s.sale.currency === currency);
+    const fixed = 54 + 58 + 78 + 78 + 84 + 56;
+    flow.table(
+      [
+        { title: 'Fecha', width: 54 },
+        { title: 'Documento', width: 58 },
+        { title: 'Concepto', width: flow.width - fixed },
+        { title: `Debe (${symbol})`, width: 78, align: 'right' },
+        { title: `Haber (${symbol})`, width: 78, align: 'right' },
+        { title: `Saldo (${symbol})`, width: 84, align: 'right' },
+        { title: 'Estado', width: 56 },
+      ],
+      [
+        ...rows.map(({ sale, settled, balance }) => [
+          formatDate(sale.soldOn),
+          `Venta ${sale.number}`,
+          `${sale.animals === 1 ? '1 animal' : `${sale.animals} animales`}${
+            sale.isCredit ? ', a crédito' : ''
+          }${sale.channel === SaleChannel.DIRECT ? '' : ` (${sale.eventName})`}`,
+          formatAmount(sale.total),
+          formatAmount(settled),
+          side(balance),
+          toCents(balance) === 0
+            ? 'Pagada'
+            : balance < 0
+              ? 'A favor'
+              : sale.overdue
+                ? 'Vencida'
+                : 'Pendiente',
+        ]),
+        [
+          '',
+          '',
+          'Sumas',
+          formatAmount(t.total),
+          formatAmount(t.paid),
+          side(t.balance),
+          '',
+        ],
+      ],
+      { bold: (row) => row === rows.length },
+    );
+  }
+
+  for (const block of data.details) {
+    const balance = block.statement.totals.balance;
+    flow.title(
+      `${saleLabel(block.sale)}: ${balanceLabel(balance).toLowerCase()} ${formatMoney(Math.abs(balance), block.sale.currency)}`,
+    );
+    writeStatementBlock(flow, block);
+  }
+  flow.note(LEGEND);
+  statementFooter(doc, data.farm);
 }

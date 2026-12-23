@@ -60,3 +60,26 @@ export enum OfferCloseReason {
   /** El animal salió de la cabaña por otro motivo (muerte, faena...). */
   EXITED = 'EXITED',
 }
+
+/** Pago del cliente o devolución de dinero al cliente (después de una devolución). */
+export enum PaymentKind {
+  PAYMENT = 'PAYMENT',
+  REFUND = 'REFUND',
+}
+
+/** Frecuencia de las cuotas generadas. */
+export enum InstallmentFrequency {
+  WEEKLY = 'WEEKLY',
+  BIWEEKLY = 'BIWEEKLY',
+  MONTHLY = 'MONTHLY',
+}
+
+/** Estado de una cuota. Se calcula con los pagos; no se guarda. */
+export enum InstallmentStatus {
+  PENDING = 'PENDING',
+  PARTIAL = 'PARTIAL',
+  PAID = 'PAID',
+  OVERDUE = 'OVERDUE',
+  /** Quedó en 0 por una devolución. */
+  CANCELLED = 'CANCELLED',
+}

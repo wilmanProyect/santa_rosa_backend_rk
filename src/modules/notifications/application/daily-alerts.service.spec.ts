@@ -7,6 +7,7 @@ import {
 } from '../domain/notification.enums';
 import type {
   ControlCounts,
+  DueInstallmentRow,
   IControlsRepository,
   INotificationsRepository,
   NewNotification,
@@ -93,6 +94,11 @@ class FakeControls implements Partial<IControlsRepository> {
   countHerd = () => Promise.resolve(217);
   cohorts: QuarantineCohortRow[] = [];
   quarantineCohorts = jest.fn(() => Promise.resolve(this.cohorts));
+  installments: DueInstallmentRow[] = [];
+  applyLateFees = jest.fn(() => Promise.resolve(0));
+  installmentsDue = jest.fn((today: string, until: string) =>
+    Promise.resolve(this.installments.filter((i) => i.dueOn <= until)),
+  );
 }
 
 const user = (id: string, perms: string[]) => ({
@@ -150,7 +156,57 @@ const birth = (id: string, expected: string): UpcomingBirthRow => ({
   fetusCount: 2,
 });
 
+const installment = (
+  id: string,
+  dueOn: string,
+  pending = 500,
+): DueInstallmentRow => ({
+  installmentId: id,
+  saleId: 'sale-1',
+  saleNumber: 12,
+  customerName: 'Juan Pérez',
+  currency: 'BOB',
+  number: 2,
+  dueOn,
+  pending,
+  total: 1000,
+});
+
 describe('Revisión diaria', () => {
+  it('aplica el recargo por mora y avisa de cada cuota a 3 días, el día y vencida', async () => {
+    const { repo, controls, daily } = setup();
+    controls.installments = [installment('q2', '2026-11-27')];
+    const first = await daily.run('2026-11-24', 2);
+    expect(controls.applyLateFees).toHaveBeenCalledWith('2026-11-24');
+    expect(controls.installmentsDue).toHaveBeenCalledWith(
+      '2026-11-24',
+      '2026-11-27',
+    );
+    expect(first.installments).toBe(1);
+    const rows = () =>
+      repo.rows.filter((r) => r.type === NotificationType.INSTALLMENT_DUE);
+    // Solo a quien ve todas las ventas.
+    expect(rows().map((r) => [r.userId, r.title])).toEqual([
+      ['admin', 'Cuota 2 de la venta 12 vence en 3 días'],
+    ]);
+    expect(rows()[0]).toMatchObject({
+      targetType: NotificationTarget.SALE,
+      targetId: 'sale-1',
+      dedupKey: 'installment:q2:soon',
+    });
+    expect(rows()[0].body).toContain('Pendiente: Bs 500,00 de Bs 1.000,00');
+
+    await daily.run('2026-11-25', 3); // misma etapa: no repite
+    await daily.run('2026-11-27', 5);
+    await daily.run('2026-11-28', 6);
+    await daily.run('2026-11-29', 0); // vencida: una sola vez
+    expect(rows().map((r) => r.title)).toEqual([
+      'Cuota 2 de la venta 12 vence en 3 días',
+      'Cuota 2 de la venta 12 vence hoy',
+      'Cuota 2 de la venta 12 vencida',
+    ]);
+  });
+
   it('avisa una vez de la cuarentena cumplida a quien mueve animales', async () => {
     const { repo, controls, daily } = setup();
     controls.cohorts = [

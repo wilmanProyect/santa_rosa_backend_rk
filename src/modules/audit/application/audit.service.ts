@@ -51,15 +51,30 @@ const RESTRICTED_FIELDS: Record<string, Record<string, string[]>> = {
     ],
   },
   sale_offers: { list_price: [PERMISSIONS.ANIMALS_READ_PRICE] },
-  sale_lines: { price: [PERMISSIONS.ANIMALS_READ_PRICE] },
   sale_payments: {
     amount: [PERMISSIONS.ANIMALS_READ_PRICE],
     applied_amount: [PERMISSIONS.ANIMALS_READ_PRICE],
+    discount: [PERMISSIONS.ANIMALS_READ_PRICE],
   },
   sales: {
     discount: [PERMISSIONS.ANIMALS_READ_PRICE],
+    interest_amount: [PERMISSIONS.ANIMALS_READ_PRICE],
     commission_value: [PERMISSIONS.SALES_COMMISSIONS],
     commission_amount: [PERMISSIONS.SALES_COMMISSIONS],
+  },
+  sale_lines: {
+    price: [PERMISSIONS.ANIMALS_READ_PRICE],
+    commission_value: [PERMISSIONS.SALES_COMMISSIONS],
+    commission_amount: [PERMISSIONS.SALES_COMMISSIONS],
+  },
+  sale_installments: {
+    amount: [PERMISSIONS.ANIMALS_READ_PRICE],
+    late_fee: [PERMISSIONS.ANIMALS_READ_PRICE],
+  },
+  sale_returns: {
+    credit_amount: [PERMISSIONS.ANIMALS_READ_PRICE],
+    penalty_amount: [PERMISSIONS.ANIMALS_READ_PRICE],
+    damages_amount: [PERMISSIONS.ANIMALS_READ_PRICE],
   },
   sellers: { commission_value: [PERMISSIONS.SALES_COMMISSIONS] },
 };

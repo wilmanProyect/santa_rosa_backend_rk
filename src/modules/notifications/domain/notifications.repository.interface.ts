@@ -150,6 +150,19 @@ export interface JustificationRow {
   createdByName: string | null;
 }
 
+/** Cuota con saldo pendiente (ventas a crédito). */
+export interface DueInstallmentRow {
+  installmentId: string;
+  saleId: string;
+  saleNumber: number;
+  customerName: string;
+  currency: string;
+  number: number;
+  dueOn: string;
+  pending: number;
+  total: number;
+}
+
 export interface IControlsRepository {
   find(
     query: ControlQuery,
@@ -185,6 +198,10 @@ export interface IControlsRepository {
     enteredFrom: string,
     enteredTo: string,
   ): Promise<QuarantineCohortRow[]>;
+  /** Aplica el recargo por mora a las cuotas vencidas; devuelve cuántas. */
+  applyLateFees(today: string): Promise<number>;
+  /** Cuotas con saldo pendiente que vencen hasta `until` (incluye vencidas). */
+  installmentsDue(today: string, until: string): Promise<DueInstallmentRow[]>;
 }
 
 export const CONTROLS_REPOSITORY = Symbol('IControlsRepository');

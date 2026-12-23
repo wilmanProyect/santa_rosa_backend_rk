@@ -136,6 +136,11 @@ export class CustomersService {
     return this.repository.findSellers(isActive);
   }
 
+  /** Vendedor activo con el que vende este usuario; nulo si no es vendedor. */
+  sellerOfUser(userId: string): Promise<SellerView | null> {
+    return this.repository.findSellerByUser(userId);
+  }
+
   async getSeller(id: string): Promise<SellerView> {
     const seller = await this.repository.findSeller(id);
     if (!seller) throw new NotFoundException('Vendedor no encontrado');
@@ -148,6 +153,7 @@ export class CustomersService {
   ): Promise<SellerView> {
     const data = this.sellerData(dto);
     await this.assertSellerName(data.name, null);
+    await this.assertSellerUser(data.userId, null);
     return this.getSeller(await this.repository.createSeller(data, actorId));
   }
 
@@ -159,6 +165,7 @@ export class CustomersService {
   ): Promise<SellerView> {
     const data = this.sellerData(dto, await this.getSeller(id));
     await this.assertSellerName(data.name, id);
+    await this.assertSellerUser(data.userId, id);
     await this.repository.updateSeller(id, data, actorId);
     return this.getSeller(id);
   }
@@ -181,12 +188,30 @@ export class CustomersService {
       commissionType: (dto.commissionType ?? current?.commissionType)!,
       commissionValue: (dto.commissionValue ?? current?.commissionValue)!,
       isActive: dto.isActive ?? current?.isActive ?? true,
+      userId:
+        dto.userId === undefined ? (current?.user?.id ?? null) : dto.userId,
     };
     assertCommission({
       type: data.commissionType,
       value: data.commissionValue,
     });
     return data;
+  }
+
+  private async assertSellerUser(
+    userId: string | null,
+    excludeId: string | null,
+  ): Promise<void> {
+    if (!userId) return;
+    if (!(await this.repository.userExists(userId))) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
+    const other = await this.repository.sellerUsingUser(userId, excludeId);
+    if (other) {
+      throw new ConflictException(
+        `Ese usuario ya está vinculado al vendedor ${other}`,
+      );
+    }
   }
 
   private async assertSellerName(

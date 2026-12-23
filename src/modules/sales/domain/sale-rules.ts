@@ -118,34 +118,75 @@ export function settlePayment(
   payment: PaymentMoney,
   saleCurrency: Currency,
   balance: number,
+  /** Descuento en la moneda de la venta: también baja el saldo. */
+  discount = 0,
 ): number {
   const { amount, currency, exchangeRate } = payment;
   if (toCents(balance) <= 0) {
     throw new DomainError('La venta ya está pagada por completo');
   }
+  if (toCents(discount) < 0) {
+    throw new DomainError('El descuento no puede ser negativo');
+  }
+  const rest = fromCents(toCents(balance) - toCents(discount));
+  if (toCents(rest) < 0) {
+    throw new DomainError(
+      `El descuento (${formatMoney(discount, saleCurrency)}) es mayor que el saldo pendiente (${formatMoney(balance, saleCurrency)})`,
+    );
+  }
   let applied = amount;
   if (currency !== saleCurrency) {
     if (!exchangeRate) throw new DomainError('Falta el tipo de cambio');
-    const due = convert(balance, saleCurrency, currency, exchangeRate);
+    const due = convert(rest, saleCurrency, currency, exchangeRate);
     applied =
       toCents(due) === toCents(amount)
-        ? balance
+        ? rest
         : convert(amount, currency, saleCurrency, exchangeRate);
   }
   if (!(toCents(applied) > 0)) {
     throw new DomainError('El monto del pago debe ser mayor a 0');
   }
-  if (toCents(applied) > toCents(balance)) {
+  if (toCents(applied) > toCents(rest)) {
     const entered = formatMoney(amount, currency);
     throw new DomainError(
       `El pago (${entered}${
         currency === saleCurrency
           ? ''
           : `, equivalente a ${formatMoney(applied, saleCurrency)}`
-      }) es mayor que el saldo pendiente (${formatMoney(balance, saleCurrency)})`,
+      }) es mayor que el saldo pendiente (${formatMoney(rest, saleCurrency)}${
+        toCents(discount) > 0 ? ', ya con el descuento' : ''
+      })`,
     );
   }
   return applied;
+}
+
+/**
+ * Lo que una devolución de dinero baja del saldo a favor del cliente, en la
+ * moneda de la venta. No puede pasar de lo que se le debe.
+ */
+export function settleRefund(
+  payment: PaymentMoney,
+  saleCurrency: Currency,
+  credit: number,
+): number {
+  if (toCents(credit) <= 0) {
+    throw new DomainError(
+      'La venta no tiene saldo a favor del cliente para devolver',
+    );
+  }
+  try {
+    return settlePayment(payment, saleCurrency, credit);
+  } catch (error) {
+    if (error instanceof DomainError) {
+      throw new DomainError(
+        error.message
+          .replace('El pago', 'La devolución')
+          .replace('saldo pendiente', 'saldo a favor del cliente'),
+      );
+    }
+    throw error;
+  }
 }
 
 /** Monto de la venta en Bs, con el tipo de cambio de su fecha. */

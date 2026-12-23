@@ -24,6 +24,7 @@ import { ReservationStatus } from '../../domain/sales.enums';
 import { MAX_AMOUNT } from '../../domain/sale-rules';
 
 import { Currency } from '@modules/exchange-rates/domain/currency';
+import { CommissionDto } from './commission.dto';
 
 export class OfferItemDto {
   @ApiProperty()
@@ -42,13 +43,23 @@ export class OfferItemDto {
   @ApiPropertyOptional({
     example: 4500,
     description:
-      'Precio de lista. Omitido: el precio que ya tiene el animal, en Bs.',
+      'Precio de lista. Omitido: el precio que ya tiene el animal, convertido si hace falta.',
   })
   @IsNumber({ maxDecimalPlaces: 2 })
   @IsPositive()
   @Max(MAX_AMOUNT)
   @IsOptional()
   listPrice?: number;
+
+  @ApiPropertyOptional({
+    type: CommissionDto,
+    description:
+      'Comisión de este animal. Omitida: la del lote o la del vendedor.',
+  })
+  @ValidateNested()
+  @Type(() => CommissionDto)
+  @IsOptional()
+  commission?: CommissionDto;
 
   @ApiPropertyOptional({ nullable: true })
   @IsString()
@@ -65,6 +76,16 @@ export class CreateOffersDto {
   @ValidateNested({ each: true })
   @Type(() => OfferItemDto)
   items: OfferItemDto[];
+
+  @ApiPropertyOptional({
+    type: CommissionDto,
+    description:
+      'Comisión del lote: vale para los animales que no traen la suya. Exige sales:commissions.',
+  })
+  @ValidateNested()
+  @Type(() => CommissionDto)
+  @IsOptional()
+  commission?: CommissionDto;
 }
 
 export class UpdateOfferDto {
@@ -82,6 +103,16 @@ export class UpdateOfferDto {
   @Max(MAX_AMOUNT)
   @IsOptional()
   listPrice?: number;
+
+  @ApiPropertyOptional({
+    type: CommissionDto,
+    nullable: true,
+    description: 'null: vuelve a la del vendedor. Exige sales:commissions.',
+  })
+  @ValidateNested()
+  @Type(() => CommissionDto)
+  @IsOptional()
+  commission?: CommissionDto | null;
 
   @ApiPropertyOptional({ nullable: true })
   @IsString()

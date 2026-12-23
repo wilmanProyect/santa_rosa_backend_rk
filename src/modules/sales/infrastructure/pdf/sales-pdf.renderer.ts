@@ -24,9 +24,17 @@ import {
   SALE_CHANNEL_LABEL,
   formatMoney,
   formatRate,
+  fromCents,
+  toCents,
 } from '../../domain/sale-rules';
 import { amountInWords } from '../../domain/amount-in-words';
-import { CustomerDocumentType, SaleChannel } from '../../domain/sales.enums';
+import {
+  CustomerDocumentType,
+  InstallmentStatus,
+  PaymentKind,
+  SaleChannel,
+} from '../../domain/sales.enums';
+import type { InstallmentState } from '../../domain/credit-rules';
 
 type Doc = PDFKit.PDFDocument;
 
@@ -36,8 +44,10 @@ export interface ReceiptData {
   customer: CustomerView;
   lines: SaleLineRow[];
   payment: PaymentRow;
-  /** Lo que queda por pagar después de este recibo. */
+  /** Lo que queda por pagar después de este recibo (negativo: a favor del cliente). */
   balance: number;
+  /** Cuotas de una venta a crédito, a la fecha del recibo. */
+  installments: InstallmentState[];
 }
 
 export type CatalogAnimal = Pick<
@@ -148,6 +158,7 @@ function build(
 
 function writeReceipt(doc: Doc, data: ReceiptData): void {
   const { farm, sale, customer, payment, lines } = data;
+  const refund = payment.kind === PaymentKind.REFUND;
   const width = doc.page.width;
   const right = width - MARGIN;
   const inner = width - MARGIN * 2;
@@ -165,7 +176,7 @@ function writeReceipt(doc: Doc, data: ReceiptData): void {
   if (farm.phone) {
     text(doc, `Tel. ${farm.phone}`, 132, 56, { size: 9, color: COLOR.muted });
   }
-  text(doc, 'RECIBO DE PAGO', right - 200, 26, {
+  text(doc, refund ? 'DEVOLUCIÓN' : 'RECIBO DE PAGO', right - 200, 26, {
     size: 15,
     bold: true,
     color: COLOR.green,
@@ -210,11 +221,11 @@ function writeReceipt(doc: Doc, data: ReceiptData): void {
     .map(({ animal }) => [animal.earTag, animal.name].filter(Boolean).join(' '))
     .join(', ');
   const rows: [string, string, number][] = [
-    ['Recibí de:', `${customer.name}${document}`, 14],
+    [refund ? 'Entregué a:' : 'Recibí de:', `${customer.name}${document}`, 14],
     ['La suma de:', amountInWords(payment.amount, payment.currency), 28],
     [
       'Por concepto de:',
-      `Venta N.º ${sale.number} del ${formatDate(sale.soldOn)}${
+      `${refund ? 'Devolución de dinero de la venta' : 'Venta'} N.º ${sale.number} del ${formatDate(sale.soldOn)}${
         sale.channel === SaleChannel.DIRECT
           ? ''
           : ` (${SALE_CHANNEL_LABEL[sale.channel]}: ${sale.eventName})`
@@ -245,9 +256,11 @@ function writeReceipt(doc: Doc, data: ReceiptData): void {
   (
     [
       ['Total de la venta', sale.total],
-      ['Este pago', payment.appliedAmount],
-      ['Saldo pendiente', data.balance],
-    ] as const
+      [refund ? 'Devuelto' : 'Este pago', payment.appliedAmount],
+      data.balance < 0
+        ? ['Saldo a favor del cliente', -data.balance]
+        : ['Saldo pendiente', data.balance],
+    ] as [string, number][]
   ).forEach(([label, amount], i) => {
     const x = MARGIN + third * i;
     text(doc, label, x, boxY + 7, {
@@ -264,15 +277,52 @@ function writeReceipt(doc: Doc, data: ReceiptData): void {
     });
   });
 
+  const notes: string[] = [];
   if (payment.exchangeRate !== null) {
-    text(
-      doc,
-      `Tipo de cambio del ${formatDate(payment.paidOn)}: Bs ${formatRate(payment.exchangeRate)} por dólar. ${formatMoney(payment.amount, payment.currency)} equivalen a ${formatMoney(payment.appliedAmount, sale.currency)}.`,
-      MARGIN,
-      boxY + 46,
-      { size: 9, color: COLOR.muted, width: inner, height: 11 },
+    notes.push(
+      `Tipo de cambio${sale.isCredit ? ' (crédito, sin pasar el del contrato)' : ` del ${formatDate(payment.paidOn)}`}: Bs ${formatRate(payment.exchangeRate)} por dólar. ${formatMoney(payment.amount, payment.currency)} equivalen a ${formatMoney(payment.appliedAmount, sale.currency)}.`,
     );
   }
+  if (payment.discount > 0) {
+    notes.push(
+      `Descuento en este pago: ${formatMoney(payment.discount, sale.currency)} (ya descontado del saldo).`,
+    );
+  }
+  const pending = data.installments.filter(
+    (i) => i.number > 0 && i.pending > 0,
+  );
+  // Las cuotas que una devolución dejó en 0 no cuentan.
+  const plan = data.installments.filter(
+    (i) => i.number > 0 && i.status !== InstallmentStatus.CANCELLED,
+  );
+  if (plan.length > 0) {
+    const next = pending[0];
+    const overdue = pending.filter(
+      (i) => i.status === InstallmentStatus.OVERDUE,
+    );
+    const owed = (i: { pending: number }) =>
+      formatMoney(i.pending, sale.currency);
+    const detail =
+      overdue.length > 0
+        ? `; ${overdue.length === 1 ? 'cuota vencida' : `${overdue.length} cuotas vencidas`} desde el ${formatDate(overdue[0].dueOn)}, por ${formatMoney(
+            fromCents(overdue.reduce((sum, i) => sum + toCents(i.pending), 0)),
+            sale.currency,
+          )}`
+        : next
+          ? `; próxima: ${formatDate(next.dueOn)} por ${owed(next)}`
+          : '';
+    notes.push(
+      `Plan de pagos: ${plan.length - pending.length} de ${plan.length} cuotas pagadas${detail}.`,
+    );
+  }
+  notes.forEach((note, i) =>
+    text(doc, note, MARGIN, boxY + 46 + i * 12, {
+      size: 9,
+      color: COLOR.muted,
+      width: inner,
+      height: 11,
+    }),
+  );
 
   // Firmas
   const signY = 368;
@@ -290,7 +340,9 @@ function writeReceipt(doc: Doc, data: ReceiptData): void {
       width: lineWidth,
       align: 'center',
     });
-    text(doc, i === 0 ? customer.name : farm.name, x, signY + 16, {
+    // En una devolución de dinero la cabaña entrega y el cliente recibe.
+    const signer = (i === 0) !== refund ? customer.name : farm.name;
+    text(doc, signer, x, signY + 16, {
       size: 9,
       color: COLOR.muted,
       width: lineWidth,
@@ -311,11 +363,11 @@ function writeReceipt(doc: Doc, data: ReceiptData): void {
       align: 'center',
     });
     doc.restore();
-    text(doc, `Pago anulado: ${payment.voidReason}`, MARGIN, 322, {
+    text(doc, `Pago anulado: ${payment.voidReason}`, MARGIN, 338, {
       size: 9,
       color: COLOR.void,
       width: inner,
-      height: 22,
+      height: 11,
     });
   }
 }

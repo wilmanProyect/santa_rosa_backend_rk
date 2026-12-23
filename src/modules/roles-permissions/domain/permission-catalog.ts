@@ -71,6 +71,9 @@ export const PERMISSIONS = {
   SALES_CANCEL: 'sales:cancel',
   SALES_COLLECT: 'sales:collect',
   SALES_COMMISSIONS: 'sales:commissions',
+  SALES_READ_ALL: 'sales:read-all',
+  SALES_OVERRIDE: 'sales:override',
+  SALES_RETURN: 'sales:return',
   EXCHANGE_RATES_MANAGE: 'exchange-rates:manage',
 
   BACKUPS_CREATE: 'backups:create',
@@ -377,6 +380,24 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     module: 'Comercialización',
     description:
       'Administrar vendedores, ver sus comisiones y marcarlas como pagadas (los montos exigen además animals:read-price)',
+  },
+  {
+    code: PERMISSIONS.SALES_READ_ALL,
+    module: 'Comercialización',
+    description:
+      'Ver las ventas, cobros y reportes de todos los vendedores (sin él, un vendedor ve solo sus ventas)',
+  },
+  {
+    code: PERMISSIONS.SALES_OVERRIDE,
+    module: 'Comercialización',
+    description:
+      'Modificar y anular ventas y pagos ajenos o pasados los 20 minutos de registrados',
+  },
+  {
+    code: PERMISSIONS.SALES_RETURN,
+    module: 'Comercialización',
+    description:
+      'Registrar devoluciones de animales vendidos, con justificación, dentro del plazo de la venta',
   },
   {
     code: PERMISSIONS.EXCHANGE_RATES_MANAGE,

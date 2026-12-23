@@ -7,9 +7,11 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { BooleanQuery } from '@shared/application/transformers/boolean-query.transformer';
 import { PaginationQueryDto } from '@shared/application/dtos/pagination-query.dto';
@@ -118,11 +120,21 @@ export class CreateSellerDto {
   @IsEnum(CommissionType)
   commissionType: CommissionType;
 
-  @ApiProperty({ example: 5, description: '% (0 a 100) o monto en Bs' })
+  @ApiProperty({ example: 10, description: '% (0 a 100) o monto en Bs' })
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(MAX_AMOUNT)
   commissionValue: number;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'Usuario con el que vende (asígnele el rol Vendedor). Sus ventas quedan a nombre de este vendedor.',
+  })
+  @ValidateIf((_, value) => value !== null)
+  @IsUUID()
+  @IsOptional()
+  userId?: string | null;
 }
 
 export class UpdateSellerDto extends PartialType(CreateSellerDto) {

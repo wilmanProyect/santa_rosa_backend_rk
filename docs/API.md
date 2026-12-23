@@ -181,7 +181,10 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `sales:create` | Comercialización | Poner animales en oferta, reservarlos y registrar ventas (la oferta y la venta exigen además `animals:read-price`) |
 | `sales:cancel` | Comercialización | Anular una venta con motivo: sus animales vuelven al inventario |
 | `sales:collect` | Comercialización | Registrar y anular pagos (exige además `animals:read-price`) |
-| `sales:commissions` | Comercialización | Administrar vendedores, ver sus comisiones y marcarlas como pagadas (los montos exigen además `animals:read-price`) |
+| `sales:commissions` | Comercialización | Administrar vendedores, ver sus comisiones y marcarlas como pagadas, y fijar la comisión de una oferta o una venta (los montos exigen además `animals:read-price`) |
+| `sales:read-all` | Comercialización | Ver las ventas, cobros y reportes de todos los vendedores (sin él, un vendedor ve solo sus ventas) |
+| `sales:override` | Comercialización | Modificar y anular ventas y pagos ajenos o pasados los 20 minutos de registrados |
+| `sales:return` | Comercialización | Registrar devoluciones de animales vendidos, con justificación, dentro del plazo de la venta |
 | `exchange-rates:manage` | Comercialización | Registrar, corregir y quitar el tipo de cambio diario del dólar (consultarlo no pide permiso) |
 | `indicators:read` | Indicadores | Ver el tablero de indicadores: rebaño, evolución del inventario, crecimiento y mortalidad (los costos sanitarios exigen además `health:read`) |
 | `notifications:settings` | Sistema | Configurar los controles (meses entre controles de peso y sanitarios, edad de destete) y la revisión diaria de avisos |
@@ -221,6 +224,7 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `DELETE` | [`/animals/:animalId/movements/current`](#delete-animalsanimalidmovementscurrent) | `animals:move` |
 | `GET` | [`/exchange-rates`](#tipo-de-cambio-exchange-rates) | Autenticado |
 | `GET` | [`/exchange-rates/current`](#tipo-de-cambio-exchange-rates) | Autenticado |
+| `POST` | [`/exchange-rates/sync`](#tipo-de-cambio-exchange-rates) | `exchange-rates:manage` |
 | `PUT` | [`/exchange-rates/:date`](#tipo-de-cambio-exchange-rates) | `exchange-rates:manage` |
 | `DELETE` | [`/exchange-rates/:date`](#tipo-de-cambio-exchange-rates) | `exchange-rates:manage` |
 | `GET` | [`/customers`](#clientes-customers) | `sales:read` |
@@ -250,10 +254,14 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `POST` | [`/sales/:id/payments`](#pagos) | `sales:collect` + `animals:read-price` |
 | `POST` | [`/sales/:id/payments/:paymentId/void`](#pagos) | `sales:collect` + `animals:read-price` |
 | `GET` | [`/sales/:id/payments/:paymentId/receipt.pdf`](#pagos) | `sales:read` + `animals:read-price` |
+| `POST` | [`/sales/payment-proofs`](#comprobantes-de-pago) | `sales:collect` |
+| `GET` | [`/sales/:id/payments/:paymentId/proof`](#comprobantes-de-pago) | `sales:read` |
+| `POST` | [`/sales/:id/refunds`](#devolución-de-dinero) | `sales:collect` + `animals:read-price` |
+| `POST` | [`/sales/:id/returns`](#devoluciones) | `sales:return` + `animals:read-price` |
 | `GET` | [`/sales/commissions`](#get-salescommissions) | `sales:commissions` + `animals:read-price` |
 | `POST` | [`/sales/:id/commission-payment`](#get-salescommissions) | `sales:commissions` + `animals:read-price` |
 | `DELETE` | [`/sales/:id/commission-payment`](#get-salescommissions) | `sales:commissions` + `animals:read-price` |
-| `GET` | [`/sales/report`](#get-salesreport) | `sales:read` + `animals:read-price` |
+| `GET` | [`/sales/report`](#get-salesreport) | `sales:read` + `sales:read-all` + `animals:read-price` |
 | `GET` | [`/animals/:animalId/commercial`](#get-animalsanimalidcommercial) | `sales:read` |
 | `GET` | [`/indicators/herd`](#get-indicatorsherd) | `indicators:read` + `animals:read` |
 | `GET` | [`/indicators/inventory-flow`](#get-indicatorsinventory-flow) | `indicators:read` + `animals:read` |
@@ -1947,11 +1955,13 @@ El sistema avisa en la **campana** de la web y, si el usuario lo acepta, con **n
 | `HEALTH_DUE` | Resumen de **controles sanitarios**: cada N meses desde el último registro sanitario (3 por defecto). | `health:write` |
 | `GENERAL_VACCINATION` | **Vacunación general** de todos los animales a **30, 7 y 1 días**, y el **día** programado. Solo si hay fecha programada (`generalVaccinationDate`). | `health:write` |
 | `QUARANTINE_DONE` | **Cuarentena cumplida**: animales que llevan **21 días** en una ubicación o un lote con `purpose: QUARANTINE`. Un aviso por grupo (lugar y fecha de ingreso), con los aretes. Lleva a la ubicación (`LOCATION`) o al lote (`ANIMAL_GROUP`). | `animals:move` |
+| `INSTALLMENT_DUE` | **Cuota de un plan de pagos** con saldo: a **3 días** de vencer, el **día** que vence y **una vez vencida**. Un aviso por cuota en cada etapa, con el cliente y lo pendiente. Lleva a la venta (`SALE`). | `sales:read-all` |
 
 - **Revisión diaria:** a la hora configurada (`runHour`, 06:00 por defecto, hora de la cabaña). Si el servidor estuvo apagado a esa hora, corre apenas vuelve. Un mismo aviso **nunca se repite** al mismo usuario.
 - **Partos:** si un día la revisión no corrió, al siguiente se envía la etapa pendiente (por ejemplo, con 4 días se envía la de 5). Si se corrige la fecha de la monta, se vuelve a avisar con la fecha nueva.
 - **Vacunación general:** una fecha aproximada para vacunar a todo el hato, que se repite cada `generalVaccinationIntervalMonths` (12 por defecto). Cuando la fecha pasa, la próxima se calcula sola (por ejemplo, 15/03/2026 → 15/03/2027); para correrla, se cambia la fecha. Si se reprograma, se vuelve a avisar con la fecha nueva. El aviso no lleva a ninguna pantalla (`targetType: null`). Es independiente del control sanitario de cada animal, que sigue igual.
 - **Resúmenes de controles:** uno por tipo, el día en que hay novedades: un control entra en "próximos" (faltan `upcomingDays` días), vence hoy o se atrasó (venció ayer). Además, **los lunes** se recuerda lo atrasado aunque no haya novedades.
+- **Plan de pagos:** antes de los avisos de cuotas, la revisión aplica el recargo por mora a las cuotas vencidas sin pagar.
 - Las notificaciones leídas se borran a los 90 días, y todas a los 180.
 
 ### Controles y justificaciones
@@ -1983,7 +1993,7 @@ Si un control no se hizo, se **justifica** con un motivo:
       "title": "Parto probable en 5 días",
       "body": "0 — NALA · Preñada (2 fetos) · Macho: 135 — TORO · Fecha probable: 29/11/2026",
       // A qué pantalla lleva. BREEDING_SERVICE: id = monta. CONTROLS: filter = WEANING | WEIGHING | HEALTH.
-      // LOCATION: id = ubicación. ANIMAL_GROUP: id = lote.
+      // LOCATION: id = ubicación. ANIMAL_GROUP: id = lote. SALE: id = venta.
       "target": { "type": "BREEDING_SERVICE", "id": "...", "filter": null },
       "createdAt": "2026-11-24T10:05:00.000Z",
       "readAt": null
@@ -2111,6 +2121,9 @@ La respuesta incluye además `nextGeneralVaccinationDate` (la próxima vacunaci�
 ```jsonc
 {
   "date": "2026-11-24", "births": 1, "created": 4, "purged": 0,
+  "quarantines": 0,
+  "lateFees": 1,        // cuotas que recibieron recargo por mora
+  "installments": 2,    // cuotas pendientes avisadas (o ya avisadas) hoy
   "generalVaccination": { "date": "2026-12-01", "daysLeft": 7, "notified": true },  // null sin fecha programada
   "controls": {
     "WEANING": { "overdue": 26, "today": 2, "upcoming": 2, "enteringUpcoming": 2, "newlyOverdue": 0, "notified": true },
@@ -2576,6 +2589,9 @@ Clientes, vendedores, animales en oferta, reservas, ventas con sus pagos y comis
 - **Si el animal sale por otro motivo** (muerte, faena, venta manual...) o se elimina, su oferta y su reserva se cierran solas. No se reabren al corregir la salida.
 - **Montos y permisos.** Sin `animals:read-price`, las respuestas **omiten** los montos (`listPrice`, `listPriceBs`, `price`, `amount`, `appliedAmount`, `amounts`) y los endpoints que los escriben o los informan responden `403`. La comisión (`commission`) exige además `sales:commissions`.
 - **No es factura fiscal:** el recibo es un comprobante interno.
+- **Cada vendedor vende con su usuario.** El administrador crea el usuario, le da el rol **Vendedor** (lo crea la migración) y lo vincula a un [vendedor](#vendedores-sellers) con `userId`. Sus ventas quedan siempre a su nombre y su comisión se calcula sola.
+- **Qué ve cada uno.** Sin `sales:read-all`, un usuario ve **solo sus ventas**: las de su vendedor y las que registró él. Una venta ajena responde `404`. Los clientes, las ofertas y las reservas los ven todos.
+- **20 minutos para corregir.** Una venta o un pago se puede editar o anular solo por **quien lo registró** y durante **20 minutos**. Después (o si es de otro) hace falta `sales:override`; si no, `403` con el motivo. Las respuestas traen `canModify` (venta) y `canVoid` (pago) para mostrar u ocultar los botones.
 
 ### Monedas
 
@@ -2585,19 +2601,27 @@ Clientes, vendedores, animales en oferta, reservas, ventas con sus pagos y comis
 - **Venta:** una sola moneda para sus precios, descuento, total y saldo. Guarda en `exchangeRate` el tipo de cambio **de la fecha de la venta**.
 - **Pago:** en cualquiera de las dos monedas. Si no es la de la venta, se convierte con el tipo de cambio **de la fecha del pago**. Una deuda en dólares sigue en dólares: si el dólar sube, se necesitan más Bs para cancelarla.
 - **Hace falta el tipo de cambio de esa fecha exacta** para vender en USD, para vender en una moneda un animal cuyo precio está en la otra y para cobrar en una moneda distinta a la de la venta. Si nadie lo registró, `400` (`Falta registrar el tipo de cambio del 21/12/2026 (el último es del 20/12/2026: Bs 9,5)`) y no se guarda nada.
+- **Venta a crédito (con [plan de pagos](#plan-de-pagos)):** el tipo de cambio de la venta queda como **tipo de cambio del contrato**. Cada cuota pagada en la otra moneda usa el **menor** entre el del contrato y el del día: si el dólar sube, se respeta el del contrato; si baja, se usa el del día. Solo en las ventas a crédito; al contado rige el del día.
 - **Corregir o borrar un tipo de cambio no modifica** las ventas ni los pagos ya registrados.
 - **Siempre en Bs:** las comisiones y el reporte de ventas. Una venta en USD entra con el tipo de cambio de su fecha.
 - **Precio del animal:** en Bs o en USD (ver [Precio del animal](#precio-del-animal)). Cuando una oferta o una venta lo usa por defecto, lo convierte si hace falta: la oferta con el último tipo de cambio, la venta con el de su fecha.
 
 ### Tipo de cambio (`/exchange-rates`)
 
-Bolivianos por 1 dólar, uno por día, registrado a mano. Es único para todo el sistema.
+Bolivianos por 1 dólar, uno por día. Es único para todo el sistema.
+
+- **Se trae solo** el tipo de cambio oficial del BCB (TCO), de la API pública `https://apibcb.cucu.bo/api/v1/tc/oficial` (independiente, no la publica el BCB; se cambia con la variable `EXCHANGE_RATE_API_URL`). Mientras falte el de hoy, la API lo intenta cada 30 minutos. El BCB lo publica cada día hábil a las 23:30 y rige al día siguiente; una publicación que rige varios días (fin de semana, feriado) se registra en cada uno, a medida que llegan.
+- **Lo registrado a mano nunca se pisa.** Para volver al oficial, borre el del día y use `POST /exchange-rates/sync`.
+- Si la API externa no responde o el valor es dudoso (marcado como desactualizado, fuera de rango), no se registra nada: se carga a mano como siempre.
+- `source`: `MANUAL` (lo registró una persona) o `BCB` (oficial). `updatedBy` es `null` cuando se trajo solo.
+- `EXCHANGE_RATE_SYNC=false` apaga la consulta automática.
 
 | Método | Permiso | Descripción |
 | --- | --- | --- |
 | `GET /exchange-rates/current` | Autenticado | El de hoy y el último registrado. |
 | `GET /exchange-rates` | Autenticado | Historial [paginado](#paginación), del más reciente al más antiguo. Filtros `from` y `to`. |
-| `PUT /exchange-rates/:date` | `exchange-rates:manage` | Registra o corrige el de esa fecha: `{ "rate": 9.97 }`. |
+| `POST /exchange-rates/sync` | `exchange-rates:manage` | Trae ya el oficial y lo registra en los días en que rige, hasta hoy. `200` con `{ "rate", "from", "to", "registered": [fechas], "unchanged": [fechas], "keptManual": [{ "date", "rate" }] }` (`keptManual`: días cargados a mano con otro valor, que no se tocaron). `503` si la API externa no responde o no trae un valor válido. |
+| `PUT /exchange-rates/:date` | `exchange-rates:manage` | Registra o corrige el de esa fecha: `{ "rate": 9.97 }`. Queda como `MANUAL`. |
 | `DELETE /exchange-rates/:date` | `exchange-rates:manage` | `204`. Lo quita (registrado por error). `404` si no existe. |
 
 ```json
@@ -2606,7 +2630,7 @@ Bolivianos por 1 dólar, uno por día, registrado a mano. Es único para todo el
   "date": "2026-12-21",  // hoy, en hora de Bolivia
   "today": null,         // todavía no se registró el de hoy
   "latest": {
-    "date": "2026-12-20", "rate": 9.5, "updatedAt": "...",
+    "date": "2026-12-20", "rate": 9.5, "source": "MANUAL", "updatedAt": "...",
     "updatedBy": { "id": "...", "name": "Ana Pérez" }
   }
 }
@@ -2619,7 +2643,7 @@ Bolivianos por 1 dólar, uno por día, registrado a mano. Es único para todo el
 | Método | Permiso | Descripción |
 | --- | --- | --- |
 | `GET /customers` | `sales:read` | [Paginado](#paginación). Filtros: `search` (nombre, documento, contacto, teléfono, localidad) y `type`. Cada cliente trae `sales`, la cantidad de ventas vigentes. |
-| `GET /customers/:id` | `sales:read` | El cliente, más `summary` (`sales`, `animals`, `total`, `balance`: lo que debe, los dos en Bs con el tipo de cambio de cada venta; `balances`: `{ "BOB": 1150, "USD": 973.68 }`, lo que debe en cada moneda) y `purchases` (sus [ventas](#venta), incluidas las anuladas). |
+| `GET /customers/:id` | `sales:read` | El cliente, más `summary` (`sales`, `animals`, `total`, `balance`: lo que debe, los dos en Bs con el tipo de cambio de cada venta; `balances`: `{ "BOB": 1150, "USD": 973.68 }`, lo que debe en cada moneda) y `purchases` (sus [ventas](#venta), incluidas las anuladas). Sin `sales:read-all`, solo las ventas del usuario. |
 | `POST /customers` | `customers:manage` | Crear. |
 | `PATCH /customers/:id` | `customers:manage` | Editar; `null` borra un dato opcional. |
 | `DELETE /customers/:id` | `customers:manage` | `204`. `409` si tiene ventas (también anuladas) o reservas. |
@@ -2636,12 +2660,21 @@ Bolivianos por 1 dólar, uno por día, registrado a mano. Es único para todo el
 
 | Método | Permiso | Descripción |
 | --- | --- | --- |
-| `GET /sellers` | `sales:read` | Lista (sin paginar). Filtro `isActive`. `commissionType` y `commissionValue` solo con `sales:commissions`. |
-| `POST /sellers` | `sales:commissions` | `name` **\*** (único), `phone`, `commissionType` **\*** y `commissionValue` **\***. |
-| `PATCH /sellers/:id` | `sales:commissions` | Los mismos campos, más `isActive` (`false`: no se puede usar en ventas nuevas). |
+| `GET /sellers` | `sales:read` | Lista (sin paginar). Filtro `isActive`. `commissionType` y `commissionValue` solo con `sales:commissions`. Cada vendedor trae `user`: `{ id, username, name }` del usuario vinculado, o `null`. |
+| `POST /sellers` | `sales:commissions` | `name` **\*** (único), `phone`, `commissionType` **\***, `commissionValue` **\*** y `userId` (usuario con el que vende). |
+| `PATCH /sellers/:id` | `sales:commissions` | Los mismos campos, más `isActive` (`false`: no se puede usar en ventas nuevas). `userId: null` lo desvincula. |
 | `DELETE /sellers/:id` | `sales:commissions` | `204`. `409` si tiene ventas: desactívelo. |
 
-`commissionType`: `PERCENT` (porcentaje del total de la venta, ya con el descuento; 0 a 100) o `FIXED` (monto fijo en Bs **por venta**, no por animal). El monto de la comisión está siempre en Bs, también en las ventas en dólares. La comisión se calcula y **queda fija al registrar la venta**: cambiar la del vendedor solo afecta a las siguientes.
+`userId`: `404` si el usuario no existe; `409` si ya está vinculado a otro vendedor. Un usuario es vendedor de un solo vendedor, y viceversa.
+
+**Comisión por animal.** `commissionType`: `PERCENT` (porcentaje del precio del animal, ya con su parte del descuento; 0 a 100) o `FIXED` (monto fijo en Bs **por animal**). Es la comisión por defecto del vendedor (10 % en la cabaña). Para cada animal de una venta se toma, en este orden:
+
+1. la indicada para ese animal en la venta (`lines[].commission`);
+2. la indicada para toda la venta (`commission`);
+3. la de su [oferta](#post-sale-offers) (fijada por animal o por lote);
+4. la del vendedor.
+
+El monto está siempre en Bs, también en las ventas en dólares, y **queda fijo al registrar la venta**: cambiar la del vendedor o la de la oferta solo afecta a las siguientes. La comisión de la venta es la suma de la de sus animales. Si un animal se [devuelve](#devoluciones), su comisión pasa a 0.
 
 ### `GET /sale-offers`
 
@@ -2678,12 +2711,20 @@ Bolivianos por 1 dólar, uno por día, registrado a mano. Es único para todo el
 **Permiso:** `sales:create` + `animals:read-price`. Pone en oferta de 1 a 200 animales: entran todos o ninguno.
 
 ```json
-{ "items": [{ "animalId": "...", "currency": "USD", "listPrice": 1000, "notes": "Campeón" }, { "animalId": "..." }] }
+{
+  "commission": { "type": "PERCENT", "value": 8 },   // opcional: la del lote (todos los animales de este envío)
+  "items": [
+    { "animalId": "...", "currency": "USD", "listPrice": 1000, "notes": "Campeón", "commission": { "type": "FIXED", "value": 500 } },
+    { "animalId": "..." }
+  ]
+}
 ```
+
+`commission` (de cada animal o del lote; la del animal gana) es la comisión del vendedor cuando ese animal se venda: `type` `PERCENT` (0 a 100) o `FIXED` (Bs). Fijarla exige `sales:commissions` (`403`). Sin comisión, se usa la del vendedor. La oferta la devuelve en `commission` (`{ type, value }` o `null`), solo con `sales:commissions` y `animals:read-price`.
 
 Sin `listPrice` se usa el [precio del animal](#precio-del-animal); si no tiene, `400`. Sin `currency` ni `listPrice`, la oferta queda en la moneda del precio del animal. Si se pide otra moneda, el precio del animal se convierte con el último tipo de cambio (`400` si no hay ninguno: envíe `listPrice`). Con `listPrice` y sin `currency`, la oferta va en Bs. El precio de lista no cambia el del animal. `409` si alguno ya está en oferta o ya no está en la cabaña; `400` si es externo. **201:** las ofertas creadas.
 
-- `PATCH /sale-offers/:id` (`sales:create` + `animals:read-price`): `currency`, `listPrice` y `notes`. Al cambiar la moneda hay que enviar también `listPrice`.
+- `PATCH /sale-offers/:id` (`sales:create` + `animals:read-price`): `currency`, `listPrice`, `notes` y `commission` (`null` la quita; exige `sales:commissions`). Al cambiar la moneda hay que enviar también `listPrice`.
 - `POST /sale-offers/:id/withdraw` (`sales:create`): retira el animal de la oferta. No cancela su reserva.
 
 Las dos responden `409` si la oferta ya está cerrada.
@@ -2736,15 +2777,29 @@ Un animal con una reserva activa no se puede reservar ni vender a otro cliente (
   "customer": { "id": "...", "name": "Cabaña El Porvenir" },
   "seller": { "id": "...", "name": "Juan" }, // null: sin vendedor
   "soldOn": "2026-12-21",
-  "dueOn": "2027-01-20",            // fecha límite de pago; null: sin plazo
+  "dueOn": "2027-03-21",            // venta a crédito: vencimiento de la última cuota; null: al contado
   "notes": null,
-  "animals": 2,
+  "animals": 2,                     // los que siguen vendidos (sin los devueltos)
   "collectionStatus": "PARTIAL",    // PENDING | PARTIAL | PAID; null si está anulada
-  "overdue": false,                 // venció dueOn y todavía hay saldo
-  "currency": "BOB",                // moneda de amounts y de los precios
-  "exchangeRate": null,             // Bs por dólar en la fecha de la venta; null: no hizo falta
-  "amounts": { "subtotal": 7500.5, "discount": 500.5, "total": 7000, "paid": 2000, "balance": 5000, "totalBs": 7000 }, // con animals:read-price
-  "commission": { "type": "PERCENT", "value": 5, "amount": 350, "paidOn": null }, // con sales:commissions, amount en Bs; null: sin vendedor
+  "overdue": false,                 // tiene cuotas vencidas sin pagar
+  "currency": "USD",                // moneda de amounts y de los precios
+  "exchangeRate": 9.97,             // Bs por dólar en la fecha de la venta (en crédito, el del contrato); null: no hizo falta
+  "credit": { "interestPercent": 10, "lateFeePercent": 5 }, // plan de pagos; null: al contado
+  "returnTerms": { "days": 7, "penaltyPercent": 10, "deadline": "2026-12-28", "open": true }, // null: sin plazo de devolución
+  "amounts": {                      // con animals:read-price
+    "subtotal": 2000, "discount": 0,
+    "returned": 0,                  // precio (neto) de los animales devueltos
+    "charges": 0,                   // multas y daños de las devoluciones
+    "interest": 150,                // interés del plan
+    "lateFees": 0,                  // recargos por mora aplicados
+    "total": 2150,                  // subtotal − discount − returned + charges + interest + lateFees
+    "paid": 500,                    // pagos − devoluciones de dinero
+    "discounts": 0,                 // descuentos hechos en los pagos
+    "balance": 1650,                // total − paid − discounts. Negativo: saldo a favor del cliente
+    "totalBs": 21435.5
+  },
+  "commission": { "type": "PERCENT", "value": 10, "amount": 2000, "paidOn": null }, // con sales:commissions o si es venta del usuario; amount en Bs; null: sin vendedor
+  "canModify": true,                // el usuario la puede editar o anular (ver 20 minutos)
   "cancelledAt": null, "cancelReason": null,
   "createdAt": "...", "createdBy": "..."
 }
@@ -2754,33 +2809,56 @@ El total, lo pagado y el estado de cobro se calculan con los animales y los pago
 
 ### `GET /sales`
 
-**Permiso:** `sales:read`. [Paginado](#paginación), de la más reciente a la más antigua.
+**Permiso:** `sales:read`. [Paginado](#paginación), de la más reciente a la más antigua. Sin `sales:read-all`, solo las del usuario.
 
 | Filtro | Descripción |
 | --- | --- |
 | `search` | Número de venta, cliente, evento, arete o nombre del animal. |
 | `status`, `channel`, `customerId`, `sellerId` | Valor exacto. |
 | `collectionStatus` | Estado de cobro (excluye las anuladas). |
-| `overdue` | `true`: con el plazo vencido y saldo pendiente. |
+| `overdue` | `true`: con cuotas vencidas sin pagar (las ventas anteriores al plan de pagos: con `dueOn` vencido y saldo). |
 | `from`, `to` | Fecha de la venta, incluidas. |
 
 ### `GET /sales/:id`
 
-**Permiso:** `sales:read`. La [venta](#venta), más sus animales y todos sus pagos (también los anulados):
+**Permiso:** `sales:read`. La [venta](#venta), más sus animales, todos sus pagos (también los anulados), sus cuotas y sus devoluciones. `404` si es de otro vendedor y el usuario no tiene `sales:read-all`.
 
 ```json
 {
-  "lines": [{ "id": "...", "animal": { "id": "...", "earTag": "45", "name": "AKIRA", "species": "SHEEP", "sex": "FEMALE" }, "price": 4500.5 }],
+  "lines": [{
+    "id": "...", "animal": { "id": "...", "earTag": "45", "name": "AKIRA", "species": "SHEEP", "sex": "FEMALE" },
+    "price": 1000,
+    "isActive": true, "returnId": null,        // devuelto: isActive false y el id de la devolución
+    "commission": { "type": "PERCENT", "value": 10, "amount": 1000 } // como commission de la venta; amount en Bs
+  }],
   "payments": [{
-    "id": "...", "receiptNumber": 1, "paidOn": "2026-12-21",
+    "id": "...", "receiptNumber": 1,
+    "kind": "PAYMENT",                         // PAYMENT: pago del cliente. REFUND: dinero devuelto al cliente
+    "paidOn": "2026-12-21",
     "amount": 5250, "currency": "BOB",         // lo que se entregó
     "exchangeRate": 10.5,                      // null: se pagó en la moneda de la venta
     "appliedAmount": 500,                      // lo que descontó del saldo, en la moneda de la venta
+    "discount": 0,                             // descuento hecho en este pago, en la moneda de la venta
     "method": "QR", "reference": "TX-1", "notes": null,
-    "voidedAt": null, "voidReason": null, "createdAt": "..."
+    "proof": { "fileName": "qr.jpg", "mimeType": "image/jpeg", "sizeBytes": 81234 }, // null: sin comprobante
+    "voidedAt": null, "voidReason": null, "createdAt": "...",
+    "canVoid": true                            // el usuario lo puede anular ahora
+  }],
+  "installments": [                            // plan de pagos; [] al contado
+    { "id": "...", "number": 0, "dueOn": "2026-12-21", "status": "PAID", "amount": 500, "lateFee": 0, "covered": 500, "pending": 0 },
+    { "id": "...", "number": 1, "dueOn": "2027-01-21", "status": "PENDING", "amount": 550, "lateFee": 0, "covered": 0, "pending": 550 }
+  ],
+  "returns": [{
+    "id": "...", "returnedOn": "2026-12-23", "reason": "Cojera al llegar",
+    "penaltyPercent": 10, "creditAmount": 1000, "penaltyAmount": 100,
+    "damagesAmount": 50, "damagesDetail": "Transporte",
+    "animals": [{ "id": "...", "earTag": "46", "name": "LUNA", "species": "SHEEP", "sex": "FEMALE" }],
+    "createdAt": "...", "createdBy": "..."
   }]
 }
 ```
+
+Sin `animals:read-price` se omiten `price`, `commission`, `amount`, `appliedAmount`, `discount`, los montos de las cuotas (`amount`, `lateFee`, `covered`, `pending`) y los de las devoluciones.
 
 ### `POST /sales`
 
@@ -2790,11 +2868,13 @@ El total, lo pagado y el estado de cobro se calculan con los animales y los pago
 {
   "channel": "FAIR", "eventName": "Expocruz",
   "customerId": "...", "sellerId": "...",
-  "soldOn": "2026-12-21", "dueOn": "2027-01-20",
-  "currency": "BOB",
-  "lines": [{ "animalId": "..." }, { "animalId": "...", "price": 3000 }],
+  "soldOn": "2026-12-21",
+  "currency": "USD",
+  "lines": [{ "animalId": "..." }, { "animalId": "...", "price": 3000, "commission": { "type": "FIXED", "value": 300 } }],
   "discount": 500.5,
-  "payment": { "amount": 2000, "method": "QR", "reference": "TX-1" }
+  "payment": { "amount": 2000, "method": "QR", "reference": "TX-1", "proofId": "..." },
+  "paymentPlan": { "count": 6, "frequency": "MONTHLY", "interestPercent": 10, "lateFeePercent": 5 },
+  "returnTerms": { "days": 7, "penaltyPercent": 10 }
 }
 ```
 
@@ -2805,26 +2885,48 @@ El total, lo pagado y el estado de cobro se calculan con los animales y los pago
 | `lines` **\*** | array | 1 a 200 animales, sin repetir. Sin `price` se usa el de su oferta y, si no está en oferta, el precio del animal, convertidos a la moneda de la venta; si no hay ninguno, `400`. |
 | `channel` | enum | `DIRECT` (por defecto) \| `FAIR` \| `AUCTION`. |
 | `eventName` | string | **Obligatorio** en feria o remate; en venta directa no se envía. |
-| `sellerId` | UUID | Vendedor activo; define la comisión. |
+| `sellerId` | UUID | Vendedor activo; define la comisión. Si el usuario es un vendedor, la venta queda a su nombre: puede omitirlo, y otro vendedor responde `403` (salvo con `sales:override`). |
 | `soldOn` | `YYYY-MM-DD` | Por defecto hoy. No futura, ni anterior al nacimiento o ingreso de los animales. |
-| `dueOn` | `YYYY-MM-DD` | Venta a crédito: fecha límite para pagar. No anterior a `soldOn`. |
-| `discount` | number | Sobre el subtotal, en la moneda de la venta; menor que el subtotal. |
+| `discount` | number | Sobre el subtotal, en la moneda de la venta; menor que el subtotal. Sin límite. |
 | `notes` | string | Máx. 1000. |
-| `payment` | objeto | Pago en el momento, con los campos de [Pagos](#pagos). |
+| `payment` | objeto | Pago en el momento, con los campos de [Pagos](#pagos). En una venta a crédito es el **pago inicial** (obligatorio). |
+| `commission` | objeto | `{ type, value }`: comisión para todos los animales de esta venta (ver [comisión por animal](#vendedores-sellers)). `lines[].commission`, la de uno. Exigen `sales:commissions` y vendedor. |
+| `paymentPlan` | objeto | Venta a crédito: ver [Plan de pagos](#plan-de-pagos). |
+| `returnTerms` | objeto | Plazo para devolver animales: `days` (1 a 365, desde `soldOn`) y `penaltyPercent` (0 a 100, multa sobre el precio de cada animal devuelto). Sin él, la venta no admite [devoluciones](#devoluciones). |
+
+`dueOn` ya no se envía: en una venta a crédito es el vencimiento de la última cuota.
 
 **201 Created:** `{ "sale": { ...detalle }, "warnings": [] }`. `warnings` avisa, por ejemplo, de animales en [período de retiro](#período-de-retiro): la venta **ya se guardó**.
 
 `409` si algún animal ya no está en la cabaña o está reservado para otro cliente; el mensaje dice cuál. Si estaba en oferta, la oferta se cierra (`SOLD`); si estaba reservado para este cliente, la reserva pasa a `FULFILLED`.
 
+### Plan de pagos
+
+Una venta con `paymentPlan` es **a crédito**. Necesita un pago inicial (`payment`) y el [tipo de cambio](#monedas) de `soldOn`, que queda como el del contrato. Lo que falta después del pago inicial (y de su descuento) es lo **financiado**.
+
+| Campo | Tipo | Reglas |
+| --- | --- | --- |
+| `count` + `frequency` | int + enum | Cuotas iguales: `count` de 1 a 120; `frequency` `WEEKLY` \| `BIWEEKLY` \| `MONTHLY`. La primera vence un período después de `soldOn`, o en `firstDueOn`. Los centavos que sobran van a las primeras. |
+| `firstDueOn` | `YYYY-MM-DD` | Opcional, con `count`: vencimiento de la primera cuota. |
+| `installments` | array | En lugar de `count`: cuotas escritas a mano, `[{ "dueOn": "2027-01-21", "amount": 550 }]`. Cada una vence después de la anterior (y de la venta) y tienen que sumar lo financiado más el interés (`400` con lo que suman y lo que deben sumar). |
+| `interestPercent` | number | Opcional, 0 a 100. Interés simple sobre lo financiado, **una sola vez**: se suma a las cuotas. Va en `amounts.interest`. |
+| `lateFeePercent` | number | Opcional, 0 a 100. **Recargo por mora**: porcentaje de la cuota que se suma una sola vez a cada cuota que vence sin pagarse. |
+
+- El pago inicial es la cuota `number: 0`. Lo pagado (más los descuentos de los pagos) cubre las cuotas **en orden**, de la más antigua a la más nueva.
+- `status` de cada cuota: `PAID`, `PARTIAL` (pagada en parte, no vencida), `PENDING`, `OVERDUE` (venció y falta pagar) o `CANCELLED` (una devolución la dejó en 0).
+- El recargo por mora se aplica en la revisión diaria y al registrar un pago, con la fecha de hoy. Queda en la cuota (`lateFee`) y en `amounts.lateFees`.
+- Un pago no puede pasar del saldo; el excedente no se guarda como saldo a favor. Use el **descuento** del pago para ajustar.
+- **Avisos:** cada cuota pendiente se avisa a 3 días de vencer, el día que vence y una vez vencida (aviso `INSTALLMENT_DUE`, a quienes tienen `sales:read-all`).
+
 ### `PATCH /sales/:id`
 
-**Permiso:** `sales:create`. Solo `dueOn` y `notes`. Los animales, precios, cliente o vendedor se corrigen anulando la venta y registrando otra.
+**Permiso:** `sales:create`. Solo `notes` y `returnTerms` (`null` lo quita). Los animales, precios, cliente, vendedor y plan de pagos se corrigen anulando la venta y registrando otra. Rige la regla de los 20 minutos (`403`).
 
 ### `POST /sales/:id/cancel`
 
 **Permiso:** `sales:cancel`. `{ "reason": "..." }`, obligatorio. Los animales vuelven a `ALIVE` (con su ubicación y lote) y se pueden vender otra vez; la venta queda como `CANCELLED`, con su número. Las ofertas y reservas no se reabren.
 
-`409` si tiene pagos vigentes (anúlelos primero), si la comisión figura como pagada (quite ese pago) o si ya está anulada.
+`409` si tiene pagos vigentes (anúlelos primero), devoluciones, si la comisión figura como pagada (quite ese pago) o si ya está anulada. Rige la regla de los 20 minutos (`403`).
 
 ### Pagos
 
@@ -2834,7 +2936,45 @@ El total, lo pagado y el estado de cobro se calculan con los animales y los pago
 | `POST /sales/:id/payments/:paymentId/void` | `sales:collect` + `animals:read-price` | Anular un pago: `{ "reason": "..." }`. Conserva su número de recibo. |
 | `GET /sales/:id/payments/:paymentId/receipt.pdf` | `sales:read` + `animals:read-price` | Recibo en PDF (A5): cliente, monto en números y letras, concepto, forma de pago y saldo. El de un pago anulado sale con la marca ANULADO. |
 
-Campos del pago: `amount` **\*** (no mayor que el saldo, `400`), `currency` (por defecto, la de la venta; ver [Monedas](#monedas)), `method` **\*** (`CASH` \| `TRANSFER` \| `QR` \| `CHECK` \| `OTHER`), `paidOn` (por defecto hoy; no futura), `reference` (n.º de transferencia o cheque) y `notes`. Cada pago recibe un `receiptNumber` correlativo. Los dos `POST` devuelven el detalle actualizado de la venta.
+Campos del pago: `amount` **\*** (no mayor que el saldo, `400`), `currency` (por defecto, la de la venta; ver [Monedas](#monedas)), `method` **\*** (`CASH` \| `TRANSFER` \| `QR` \| `CHECK` \| `OTHER`), `paidOn` (por defecto hoy; no futura), `reference` (n.º de transferencia o cheque), `notes`, `proofId` y `discount`. Cada pago recibe un `receiptNumber` correlativo. Los dos `POST` devuelven el detalle actualizado de la venta.
+
+- `proofId`: [comprobante](#comprobantes-de-pago) ya subido. **Obligatorio en `QR` y `TRANSFER`** (`400`). Un comprobante va en un solo pago.
+- `discount`: descuento hecho al cobrar, en la moneda de la venta. Baja el saldo y sale en el recibo. `amount + discount` no puede pasar del saldo.
+- **Anular:** solo quien lo registró y en los 20 minutos siguientes, o con `sales:override` (`403`). Para cambiar el comprobante, anule el pago y regístrelo de nuevo.
+- El recibo muestra el descuento, la nota del tipo de cambio de crédito y el avance del plan de pagos (cuotas pagadas y la próxima o la vencida).
+
+### Comprobantes de pago
+
+- `POST /sales/payment-proofs` (`sales:collect`): `multipart/form-data` con el archivo en `file`. PDF, JPG, PNG o WEBP de hasta 10 MB (`400`). Responde `201` con `{ "id", "fileName", "mimeType", "sizeBytes" }`: use `id` como `proofId` del pago. Un comprobante que no se usa en un día se borra.
+- Solo lo puede usar quien lo subió (o alguien con `sales:override`; si no, `403`).
+- `GET /sales/:id/payments/:paymentId/proof` (`sales:read`): descarga el archivo. `404` si el pago no tiene.
+
+### Devolución de dinero
+
+`POST /sales/:id/refunds` (`sales:collect` + `animals:read-price`): registra dinero **entregado al cliente** cuando el saldo es negativo (después de una [devolución](#devoluciones) de una venta ya pagada). Mismos campos que el pago, sin `discount`; `amount` no puede pasar de lo que está a favor del cliente (`400`). Queda como un pago con `kind: "REFUND"`, con su número de recibo; el recibo sale como **DEVOLUCIÓN**.
+
+### Devoluciones
+
+`POST /sales/:id/returns` (`sales:return` + `animals:read-price`): devuelve uno o más animales de la venta, dentro de su plazo (`returnTerms`).
+
+```json
+{ "lineIds": ["..."], "reason": "Cojera al llegar", "damages": 50, "damagesDetail": "Transporte", "returnedOn": "2026-12-23" }
+```
+
+| Campo | Reglas |
+| --- | --- |
+| `lineIds` **\*** | Animales (`lines[].id`) de la venta, todavía no devueltos. |
+| `reason` **\*** | Justificación, máx. 1000. |
+| `damages` | Resarcimiento por daños y perjuicios, en la moneda de la venta. |
+| `damagesDetail` | Máx. 500. |
+| `returnedOn` | Por defecto hoy. No futura, ni anterior a la venta. |
+
+- `400` si la venta no tiene plazo de devolución o si el plazo venció (`deadline` = `soldOn` + `days`).
+- Se descuenta el precio neto del animal (con su parte del descuento) y se cobra la **multa**: `penaltyPercent` de ese precio, más los daños. En una venta a crédito la diferencia se quita de las últimas cuotas impagas.
+- El animal vuelve a `ALIVE` y se puede vender de nuevo; su comisión pasa a 0. `409` si la comisión de la venta ya figura como pagada.
+- Si el cliente ya había pagado más que el nuevo total, el saldo queda negativo: registre la [devolución de dinero](#devolución-de-dinero).
+- Una venta con devoluciones no se puede anular.
+
 
 Para cancelar todo el saldo en la otra moneda, envíe el saldo convertido y redondeado a 2 decimales: la venta queda en 0 aunque el redondeo no sea exacto. El recibo sale en la moneda del pago, con el tipo de cambio y el saldo en la moneda de la venta.
 
@@ -2853,11 +2993,11 @@ Para cancelar todo el saldo en la otra moneda, envíe el saldo convertido y redo
 - `POST /sales/:id/commission-payment` con `{ "paidOn": "2026-12-21" }` (opcional, por defecto hoy): marca la comisión como pagada. `409` si ya lo estaba o si la venta no tiene vendedor.
 - `DELETE /sales/:id/commission-payment`: quita ese pago, registrado por error.
 
-Los dos piden los mismos permisos y devuelven el detalle de la venta. La comisión se puede pagar aunque el cliente todavía deba.
+Los dos piden los mismos permisos y devuelven el detalle de la venta. La comisión se puede pagar aunque el cliente todavía deba. La comisión de los animales devueltos no cuenta.
 
 ### `GET /sales/report`
 
-**Permiso:** `sales:read` + `animals:read-price`. Ventas vigentes por fecha de venta, **en Bs**: las ventas en dólares, y lo cobrado de ellas, entran con el tipo de cambio de la fecha de la venta. Filtros: `from`, `to`, `species`.
+**Permiso:** `sales:read` + `sales:read-all` + `animals:read-price`. Ventas vigentes por fecha de venta, **en Bs**: las ventas en dólares, y lo cobrado de ellas, entran con el tipo de cambio de la fecha de la venta. Filtros: `from`, `to`, `species`.
 
 ```json
 {
@@ -2875,10 +3015,11 @@ Los dos piden los mismos permisos y devuelven el detalle de la venta. La comisi�
 - `byMonth` va en orden de fecha y trae solo los meses con ventas; los demás, de mayor a menor ingreso. `geneticCategory: null` es "sin categoría".
 - `collected` y `outstanding` son lo cobrado y lo que falta cobrar **de esas ventas**. La lista de deudores sale de `GET /sales` con `collectionStatus`.
 - Una venta con animales de dos especies cuenta en los dos grupos: la suma de `sales` puede pasar del total.
+- Los animales devueltos no cuentan. El total de la venta (con interés, recargos y multas) se reparte entre los que siguen vendidos; una venta devuelta entera no aparece.
 
 ### `GET /animals/:animalId/commercial`
 
-**Permiso:** `sales:read`. Situación comercial del animal, para su ficha: `{ "offer": {...} | null, "reservation": {...} | null, "sale": {...} | null }`. `offer` trae `id`, `offeredOn`, `notes`, `currency`, `listPrice` y `listPriceBs`; `reservation` es la activa y `sale` la [venta](#venta) vigente. Un animal vendido sin este módulo tiene los tres en `null`.
+**Permiso:** `sales:read`. Situación comercial del animal, para su ficha: `{ "offer": {...} | null, "reservation": {...} | null, "sale": {...} | null }`. `offer` trae `id`, `offeredOn`, `notes`, `currency`, `listPrice` y `listPriceBs`; `reservation` es la activa y `sale` la [venta](#venta) vigente (`null` si es de otro vendedor y el usuario no tiene `sales:read-all`). Un animal vendido sin este módulo tiene los tres en `null`.
 
 ---
 

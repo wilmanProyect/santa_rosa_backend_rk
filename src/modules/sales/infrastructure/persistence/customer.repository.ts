@@ -8,14 +8,20 @@ import type { CustomerType } from '../../domain/sales.enums';
 import { SqlConditions } from './sql-conditions';
 
 export type CustomerData = Omit<CustomerView, 'id' | 'createdAt' | 'updatedAt'>;
-export type SellerData = Omit<SellerView, 'id'>;
+export type SellerData = Omit<SellerView, 'id' | 'user'> & {
+  userId: string | null;
+};
 
 const CUSTOMER_COLUMNS = `c.id, c.type, c.name, c.document_type AS "documentType",
   c.document_number AS "documentNumber", c.contact_name AS "contactName", c.phone, c.email,
   c.locality, c.notes, c.created_at AS "createdAt", c.updated_at AS "updatedAt"`;
 
-const SELLER_COLUMNS = `id, name, phone, commission_type AS "commissionType",
-  commission_value::float8 AS "commissionValue", is_active AS "isActive"`;
+const SELLER_COLUMNS = `sl.id, sl.name, sl.phone, sl.commission_type AS "commissionType",
+  sl.commission_value::float8 AS "commissionValue", sl.is_active AS "isActive",
+  CASE WHEN u.id IS NOT NULL THEN json_build_object(
+    'id', u.id, 'username', u.username,
+    'name', concat_ws(' ', u.first_name, u.paternal_last_name, u.maternal_last_name)) END AS "user"`;
+const SELLER_FROM = `sellers sl LEFT JOIN users u ON u.id = sl.user_id AND u.deleted_at IS NULL`;
 
 /** Clientes y vendedores. */
 @Injectable()
@@ -126,20 +132,51 @@ export class CustomerRepository {
 
   async findSellers(isActive?: boolean): Promise<SellerView[]> {
     const where = new SqlConditions()
-      .add('deleted_at IS NULL')
-      .equals('is_active', isActive);
+      .add('sl.deleted_at IS NULL')
+      .equals('sl.is_active', isActive);
     return this.db.query<SellerView[]>(
-      `SELECT ${SELLER_COLUMNS} FROM sellers ${where.toString()} ORDER BY name`,
+      `SELECT ${SELLER_COLUMNS} FROM ${SELLER_FROM} ${where.toString()} ORDER BY sl.name`,
       where.params,
     );
   }
 
   async findSeller(id: string): Promise<SellerView | null> {
     const rows = await this.db.query<SellerView[]>(
-      `SELECT ${SELLER_COLUMNS} FROM sellers WHERE id = $1 AND deleted_at IS NULL`,
+      `SELECT ${SELLER_COLUMNS} FROM ${SELLER_FROM} WHERE sl.id = $1 AND sl.deleted_at IS NULL`,
       [id],
     );
     return rows[0] ?? null;
+  }
+
+  /** Vendedor activo vinculado al usuario. */
+  async findSellerByUser(userId: string): Promise<SellerView | null> {
+    const rows = await this.db.query<SellerView[]>(
+      `SELECT ${SELLER_COLUMNS} FROM ${SELLER_FROM}
+        WHERE sl.user_id = $1 AND sl.deleted_at IS NULL AND sl.is_active`,
+      [userId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /** Vendedor (otro que `excludeId`) que ya usa ese usuario. */
+  async sellerUsingUser(
+    userId: string,
+    excludeId: string | null,
+  ): Promise<string | null> {
+    const rows = await this.db.query<{ name: string }[]>(
+      `SELECT name FROM sellers
+        WHERE user_id = $1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR id <> $2)`,
+      [userId, excludeId],
+    );
+    return rows[0]?.name ?? null;
+  }
+
+  async userExists(userId: string): Promise<boolean> {
+    const rows = await this.db.query<unknown[]>(
+      `SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL`,
+      [userId],
+    );
+    return rows.length > 0;
   }
 
   async sellerNameExists(
@@ -157,8 +194,8 @@ export class CustomerRepository {
   async createSeller(data: SellerData, actorId: string): Promise<string> {
     const id = new UUID().getValue();
     await this.db.query(
-      `INSERT INTO sellers (id, name, phone, commission_type, commission_value, is_active, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`,
+      `INSERT INTO sellers (id, name, phone, commission_type, commission_value, is_active, user_id, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)`,
       [id, ...sellerValues(data), actorId],
     );
     return id;
@@ -172,7 +209,7 @@ export class CustomerRepository {
     await this.db.query(
       `UPDATE sellers
           SET name = $2, phone = $3, commission_type = $4, commission_value = $5, is_active = $6,
-              updated_by = $7, updated_at = now()
+              user_id = $7, updated_by = $8, updated_at = now()
         WHERE id = $1`,
       [id, ...sellerValues(data), actorId],
     );
@@ -205,4 +242,5 @@ const sellerValues = (d: SellerData) => [
   d.commissionType,
   d.commissionValue,
   d.isActive,
+  d.userId,
 ];

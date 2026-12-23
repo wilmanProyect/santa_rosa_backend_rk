@@ -20,7 +20,7 @@ Las reglas generales (cliente HTTP, permisos, etiquetas, formato de nulos, monto
 | --- | --- | --- | --- |
 | 1 | Indicadores, edad, crecimiento y causa de muerte | Hecho | Casi completo: falta el **pico de crecimiento** |
 | 2 | Lotes y ubicaciones (corrales) | Hecho | **Listo para hacer** |
-| 3 | Comercialización de reproductores | Hecho | **Listo para hacer** |
+| 3 | Comercialización de reproductores | Hecho | Hecho; **3.2** (vendedores con usuario, crédito, comprobantes y devoluciones) implementada, falta probarla en el navegador |
 | 4 | Inventario de insumos veterinarios | Pendiente | Esperando backend |
 | 5 | Mejora genética y plan sanitario | Pendiente | Esperando backend |
 
@@ -212,9 +212,48 @@ La API es compatible con las pantallas actuales: sin `currency`, todo sigue en B
 
 **Esperando a la cabaña** (no bloquea):
 
-- **Crédito o cuotas:** la API acepta pagos parciales y una fecha límite por venta; no hay plan de cuotas con varias fechas.
-- **Comisión:** porcentaje o monto fijo **por venta**, configurable por vendedor. Falta confirmar que así la pagan.
 - **Requisitos de pista** de cada feria, para validarlos en el catálogo.
+
+### 3.2 Vendedores con usuario, crédito, comprobantes y devoluciones — Implementada (falta probarla en el navegador)
+
+Cada vendedor vende con su usuario; los pagos por QR o transferencia llevan comprobante; las ventas a crédito tienen plan de cuotas; y se pueden devolver animales dentro de un plazo, con multa. Guía en [FRONTEND.md › 23.8](FRONTEND.md#238-vendedores-con-usuario-crédito-comprobantes-y-devoluciones).
+
+**Cambios que rompen lo actual** (hacer primero):
+
+- `dueOn` ya **no se envía** al crear ni al editar una venta (`400`). Quite el campo "Fecha límite" de Nueva venta y de Editar.
+- Un pago por **QR o transferencia sin comprobante** responde `400`.
+- El **Reporte de ventas** exige `sales:read-all`.
+
+**Tareas**
+
+1. **Tipos, etiquetas y permisos:** los nuevos de la sección 23.2 y 5; `SALES_READ_ALL`, `SALES_OVERRIDE`, `SALES_RETURN`.
+2. **Vendedor con usuario:** selector de usuario en el vendedor; en Nueva venta, el vendedor fijo si el usuario lo es.
+3. **20 minutos:** botones según `canModify` y `canVoid`.
+4. **Comprobante:** subida en el pago (obligatoria en QR y transferencia) y "Ver comprobante" en la ficha.
+5. **Descuento en el pago.**
+6. **Venta a crédito:** plan de pagos en Nueva venta y tabla de cuotas en la ficha.
+7. **Plazo de devolución, devoluciones y devolución de dinero.**
+8. **Comisión por animal y por lote** en la oferta y en la venta.
+9. **Aviso `INSTALLMENT_DUE`** que lleva a la venta.
+
+**Criterios de aceptación**
+
+- Un vendedor solo ve sus ventas y no ve el menú Reporte de ventas.
+- Pasados 20 minutos, un vendedor no ve "Anular pago" en su pago; un administrador sí.
+- Un pago por QR sin comprobante no se puede guardar, y el mensaje lo explica.
+- Venta de USD 2.000 con pago inicial de USD 500, 3 cuotas mensuales e interés del 10 %: muestra 3 cuotas de USD 550 y total USD 2.150.
+- Con el contrato a 9,97 y el dólar del día a 10,20, un pago en Bs se convierte a 9,97; con el dólar a 9,50, a 9,50.
+- Al devolver un animal de Bs 1.000 con multa del 10 % en una venta pagada, el saldo queda en −Bs 900 y se ofrece "Devolver dinero".
+- Sin `animals:read-price` no aparece ningún monto de cuotas ni de devoluciones.
+
+**Confirmado con la cabaña:**
+
+- **Vendedores:** descuento sin límite; anulan ventas y pagos solo en los 20 minutos siguientes; ven todos los clientes.
+- **Comisión:** 10 % por defecto, modificable por animal o por lote en oferta; `FIXED` es por animal.
+- **Comprobante:** obligatorio en QR y transferencia; no se reemplaza (se anula el pago).
+- **Crédito:** pago inicial obligatorio; cuotas iguales o a mano; interés y recargo por mora opcionales según el contrato; sin saldo a favor por pagar de más (se usa el descuento).
+- **Tipo de cambio en crédito:** el del contrato, salvo que el del día sea menor.
+- **Devolución:** parcial, con multa sobre el precio del animal devuelto; se anula su comisión; el vendedor también puede, con justificación.
 
 ---
 

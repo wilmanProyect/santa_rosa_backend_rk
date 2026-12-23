@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Post,
   Put,
   Query,
 } from '@nestjs/common';
@@ -38,6 +39,17 @@ export class ExchangeRateController {
   @ApiOperation({ summary: 'Tipo de cambio de hoy y el último registrado' })
   current() {
     return this.service.current();
+  }
+
+  @Post('sync')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PERMISSIONS.EXCHANGE_RATES_MANAGE)
+  @ApiOperation({
+    summary:
+      'Traer el tipo de cambio oficial del BCB (no pisa lo registrado a mano)',
+  })
+  sync(@CurrentUser() actor: AuthenticatedUser) {
+    return this.service.syncOfficial(actor.id);
   }
 
   @Put(':date')

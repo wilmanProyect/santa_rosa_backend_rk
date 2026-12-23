@@ -30,7 +30,12 @@ import {
   SellableAnimal,
 } from '../infrastructure/persistence/offer.repository';
 import { SalesPdfRenderer } from '../infrastructure/pdf/sales-pdf.renderer';
-import { OfferCloseReason, ReservationStatus } from '../domain/sales.enums';
+import {
+  CommissionType,
+  OfferCloseReason,
+  ReservationStatus,
+} from '../domain/sales.enums';
+import { assertCommission } from '../domain/sale-rules';
 import { ExchangeRatesService } from '@modules/exchange-rates/application/exchange-rates.service';
 import {
   CURRENCY_SYMBOL,
@@ -97,6 +102,17 @@ export class OffersService {
     if (new Set(ids).size !== ids.length) {
       throw new BadRequestException('Hay animales repetidos en la oferta');
     }
+    if (
+      (dto.commission || dto.items.some((i) => i.commission)) &&
+      !actor.permissions.includes(PERMISSIONS.SALES_COMMISSIONS)
+    ) {
+      throw new ForbiddenException(
+        `Indicar la comisión requiere el permiso ${PERMISSIONS.SALES_COMMISSIONS}`,
+      );
+    }
+    for (const c of [dto.commission, ...dto.items.map((i) => i.commission)]) {
+      if (c) assertCommission(c);
+    }
     const animals = await this.sellable(ids);
     let rate: number | null | undefined;
     const offers: {
@@ -104,6 +120,7 @@ export class OffersService {
       currency: Currency;
       listPrice: number;
       notes: string | null;
+      commission: { type: CommissionType; value: number } | null;
     }[] = [];
     for (const item of dto.items) {
       const animal = animals.get(item.animalId)!;
@@ -138,6 +155,7 @@ export class OffersService {
         currency,
         listPrice,
         notes: cleanText(item.notes),
+        commission: item.commission ?? dto.commission ?? null,
       });
     }
     const created = await this.repository.createMany(offers, today(), actor.id);
@@ -153,6 +171,15 @@ export class OffersService {
     dto: UpdateOfferDto,
   ): Promise<OfferView> {
     const offer = await this.findOpen(id);
+    if (
+      dto.commission !== undefined &&
+      !actor.permissions.includes(PERMISSIONS.SALES_COMMISSIONS)
+    ) {
+      throw new ForbiddenException(
+        `Cambiar la comisión requiere el permiso ${PERMISSIONS.SALES_COMMISSIONS}`,
+      );
+    }
+    if (dto.commission) assertCommission(dto.commission);
     const currency = dto.currency ?? offer.currency;
     if (currency !== offer.currency && !dto.listPrice) {
       throw new DomainError(
@@ -165,6 +192,8 @@ export class OffersService {
         currency,
         listPrice: dto.listPrice ?? offer.listPrice,
         notes: dto.notes === undefined ? offer.notes : cleanText(dto.notes),
+        commission:
+          dto.commission === undefined ? offer.commission : dto.commission,
       },
       actor.id,
     );
@@ -390,10 +419,12 @@ export class OffersService {
     const rate = (await this.rates.latest())?.rate;
     return rows.map((row) => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { weighings, listPrice, ...offer } = row;
+      const { weighings, listPrice, commission, ...offer } = row;
       return {
         ...offer,
-        ...(amounts ? { listPrice, listPriceBs: listPriceBs(row, rate) } : {}),
+        ...(amounts
+          ? { listPrice, listPriceBs: listPriceBs(row, rate), commission }
+          : {}),
         ...describeOffer(row),
         photo: photos.get(row.animal.id) ?? null,
       };

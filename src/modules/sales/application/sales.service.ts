@@ -1,12 +1,22 @@
 import {
+  BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { todayInBolivia } from '@shared/domain/date-only';
 import { DomainError } from '@shared/domain/errors/domain.error';
 import { Paginated } from '@shared/domain/paginated';
+import { UUID } from '@shared/domain/value-objects/uuid.vo';
+import { FILE_STORAGE } from '@shared/application/ports/file-storage.interface';
+import type { IFileStorage } from '@shared/application/ports/file-storage.interface';
+import {
+  detectDocumentFileType,
+  sanitizeFileName,
+} from '@shared/application/document-file-type';
 import type { AuthenticatedUser } from '@modules/auth/domain/authenticated-user';
 import { PERMISSIONS } from '@modules/roles-permissions/domain/permission-catalog';
 import { AnimalStatus } from '@modules/animals/domain/enums/animal.enums';
@@ -18,26 +28,48 @@ import { ExchangeRatesService } from '@modules/exchange-rates/application/exchan
 import { Currency, convert } from '@modules/exchange-rates/domain/currency';
 import {
   assertChannel,
+  assertCommission,
   balanceOf,
   collectionStatus,
-  commissionAmount,
+  formatMoney,
+  fromCents,
   saleToBs,
   saleTotals,
   settlePayment,
   sumAmounts,
+  toCents,
 } from '../domain/sale-rules';
-import { SalesReport, salesReport } from '../domain/sales-report';
-import { SaleChannel, SaleStatus } from '../domain/sales.enums';
 import {
+  buildPlan,
+  creditRate,
+  editBlockReason,
+  installmentStates,
+  netLinePrices,
+  percentOf,
+  returnDeadline,
+} from '../domain/credit-rules';
+import { SalesReport, salesReport } from '../domain/sales-report';
+import {
+  CommissionType,
+  PaymentKind,
+  PaymentMethod,
+  SaleChannel,
+  SaleStatus,
+} from '../domain/sales.enums';
+import {
+  LineCommission,
   PaymentData,
   SaleRepository,
 } from '../infrastructure/persistence/sale.repository';
 import { SalesPdfRenderer } from '../infrastructure/pdf/sales-pdf.renderer';
 import { CustomersService, cleanText } from './customers.service';
 import { OffersService, canSeeAmounts } from './offers.service';
+import type { CommissionDto } from './dtos/commission.dto';
 import type {
   CommissionsQueryDto,
   CreatePaymentDto,
+  CreateRefundDto,
+  CreateReturnDto,
   CreateSaleDto,
   ListSalesQueryDto,
   SalesReportQueryDto,
@@ -46,10 +78,18 @@ import type {
 import type {
   CustomerView,
   NamedRef,
+  ProofView,
   SaleDetailView,
   SaleRow,
   SaleView,
 } from './sales.views';
+
+export const PROOF_MAX_BYTES = 10 * 1024 * 1024;
+
+/** Métodos que exigen comprobante. */
+const PROOF_REQUIRED = new Set([PaymentMethod.QR, PaymentMethod.TRANSFER]);
+
+type Actor = Pick<AuthenticatedUser, 'id' | 'permissions'>;
 
 export interface CommissionsReport {
   totals: { pending: number; paid: number };
@@ -62,8 +102,20 @@ export interface CommissionsReport {
   sales: SaleView[];
 }
 
+const can = (actor: Actor, permission: string) =>
+  actor.permissions.includes(permission);
+
+/** Sin sales:read-all, un usuario ve solo las ventas de su vendedor o las que cargó. */
+const ownerFilter = (actor: Actor) =>
+  can(actor, PERMISSIONS.SALES_READ_ALL) ? undefined : actor.id;
+
+const isOwn = (sale: SaleRow, actor: Actor) =>
+  sale.sellerUserId === actor.id || sale.createdBy === actor.id;
+
 @Injectable()
 export class SalesService {
+  private readonly logger = new Logger(SalesService.name);
+
   constructor(
     private readonly repository: SaleRepository,
     private readonly customers: CustomersService,
@@ -73,41 +125,91 @@ export class SalesService {
     private readonly rates: ExchangeRatesService,
     private readonly pdf: SalesPdfRenderer,
     private readonly config: ConfigService,
+    @Inject(FILE_STORAGE) private readonly files: IFileStorage,
   ) {}
 
   // ---------- Consultas ----------
 
   async list(
-    actor: AuthenticatedUser,
+    actor: Actor,
     query: ListSalesQueryDto,
   ): Promise<Paginated<SaleView>> {
-    const page = await this.repository.findPaginated(query, query, today());
+    const page = await this.repository.findPaginated(
+      { ...query, ownerUserId: ownerFilter(actor) },
+      query,
+    );
     return { ...page, items: page.items.map((s) => presentSale(s, actor)) };
   }
 
-  async get(actor: AuthenticatedUser, id: string): Promise<SaleDetailView> {
-    const sale = await this.find(id);
-    const [lines, payments] = await Promise.all([
+  async get(actor: Actor, id: string): Promise<SaleDetailView> {
+    const sale = await this.find(actor, id);
+    const [lines, payments, installments, returns] = await Promise.all([
       this.repository.findLines(id),
       this.repository.findPayments(id),
+      this.repository.findInstallments(id),
+      this.repository.findReturns(id),
     ]);
     const amounts = canSeeAmounts(actor);
+    const commissions = canSeeCommission(sale, actor);
+    const override = can(actor, PERMISSIONS.SALES_OVERRIDE);
+    const cancelled = sale.cancelledAt !== null;
     return {
       ...presentSale(sale, actor),
-      lines: lines.map(({ price, ...line }) => ({
-        ...line,
-        ...(amounts ? { price } : {}),
+      lines: lines.map((line) => ({
+        id: line.id,
+        animal: line.animal,
+        isActive: line.isActive,
+        returnId: line.returnId,
+        ...(amounts ? { price: line.price } : {}),
+        ...(commissions
+          ? {
+              commission:
+                line.commissionType === null
+                  ? null
+                  : {
+                      type: line.commissionType,
+                      value: line.commissionValue!,
+                      amount: line.commissionAmount!,
+                    },
+            }
+          : {}),
       })),
-      payments: payments.map(({ amount, appliedAmount, ...payment }) => ({
-        ...payment,
-        ...(amounts ? { amount, appliedAmount } : {}),
+      payments: payments.map(
+        ({ amount, appliedAmount, discount, createdBy, ...payment }) => ({
+          ...payment,
+          ...(amounts ? { amount, appliedAmount, discount } : {}),
+          canVoid:
+            !cancelled &&
+            !payment.voidedAt &&
+            can(actor, PERMISSIONS.SALES_COLLECT) &&
+            editBlockReason(
+              { createdAt: payment.createdAt, createdBy },
+              actor.id,
+              override,
+              'el pago',
+            ) === null,
+        }),
+      ),
+      installments: installmentStates(
+        installments,
+        sale.paid + sale.discounts,
+        today(),
+      ).map(({ amount, lateFee, covered, pending, ...inst }) => ({
+        ...inst,
+        ...(amounts ? { amount, lateFee, covered, pending } : {}),
       })),
+      returns: returns.map(
+        ({ creditAmount, penaltyAmount, damagesAmount, ...ret }) => ({
+          ...ret,
+          ...(amounts ? { creditAmount, penaltyAmount, damagesAmount } : {}),
+        }),
+      ),
     };
   }
 
   /** Ficha del cliente con sus compras y lo que debe. */
   async customerDetail(
-    actor: AuthenticatedUser,
+    actor: Actor,
     id: string,
   ): Promise<
     CustomerView & {
@@ -122,11 +224,13 @@ export class SalesService {
     }
   > {
     const customer = await this.customers.get(id);
-    const sales = await this.repository.findAll({ customerId: id }, today());
+    const sales = await this.repository.findAll({
+      customerId: id,
+      ownerUserId: ownerFilter(actor),
+    });
     const valid = sales.filter((s) => !s.cancelledAt);
-    const owed = (s: SaleRow) => balanceOf(s.total, s.paid);
     const owedIn = (currency: Currency) =>
-      sumAmounts(valid.filter((s) => s.currency === currency).map(owed));
+      sumAmounts(valid.filter((s) => s.currency === currency).map(saleBalance));
     return {
       ...customer,
       summary: {
@@ -136,7 +240,9 @@ export class SalesService {
           ? {
               // En Bs, con el tipo de cambio de cada venta.
               total: sumAmounts(valid.map((s) => saleToBs(s.total, s))),
-              balance: sumAmounts(valid.map((s) => saleToBs(owed(s), s))),
+              balance: sumAmounts(
+                valid.map((s) => saleToBs(saleBalance(s), s)),
+              ),
               // Lo que debe en cada moneda.
               balances: {
                 [Currency.BOB]: owedIn(Currency.BOB),
@@ -156,23 +262,35 @@ export class SalesService {
       this.offers.ofAnimal(actor, animalId),
       this.repository.findActiveByAnimal(animalId),
     ]);
-    return { ...current, sale: sale ? presentSale(sale, actor) : null };
+    const visible = sale && (!ownerFilter(actor) || isOwn(sale, actor));
+    return { ...current, sale: visible ? presentSale(sale, actor) : null };
   }
 
   async report(query: SalesReportQueryDto): Promise<SalesReport> {
     assertPeriod(query);
     const [lines, sales] = await Promise.all([
       this.repository.findSoldLines(query.from, query.to),
-      this.repository.findAll(
-        { from: query.from, to: query.to, status: SaleStatus.CONFIRMED },
-        today(),
-      ),
+      this.repository.findAll({
+        from: query.from,
+        to: query.to,
+        status: SaleStatus.CONFIRMED,
+      }),
     ]);
+    // El total se reparte entre los animales que siguen vendidos (sin los devueltos).
+    const activeSubtotal = new Map<string, number>();
+    for (const line of lines) {
+      activeSubtotal.set(
+        line.saleId,
+        fromCents(
+          toCents(activeSubtotal.get(line.saleId) ?? 0) + toCents(line.price),
+        ),
+      );
+    }
     return salesReport(
       lines,
       sales.map((s) => ({
         saleId: s.id,
-        subtotal: s.subtotal,
+        subtotal: activeSubtotal.get(s.id) ?? 0,
         total: saleToBs(s.total, s),
         paid: saleToBs(s.paid, s),
       })),
@@ -181,21 +299,18 @@ export class SalesService {
   }
 
   async commissions(
-    actor: AuthenticatedUser,
+    actor: Actor,
     query: CommissionsQueryDto,
   ): Promise<CommissionsReport> {
     assertPeriod(query);
-    const sales = await this.repository.findAll(
-      {
-        from: query.from,
-        to: query.to,
-        sellerId: query.sellerId,
-        commissionPaid: query.paid,
-        status: SaleStatus.CONFIRMED,
-        withSeller: true,
-      },
-      today(),
-    );
+    const sales = await this.repository.findAll({
+      from: query.from,
+      to: query.to,
+      sellerId: query.sellerId,
+      commissionPaid: query.paid,
+      status: SaleStatus.CONFIRMED,
+      withSeller: true,
+    });
     const split = (own: SaleRow[]) => {
       const sum = (paid: boolean) =>
         sumAmounts(
@@ -226,12 +341,19 @@ export class SalesService {
    * (fechas, período de retiro).
    */
   async create(
-    actor: AuthenticatedUser,
+    actor: Actor,
     dto: CreateSaleDto,
   ): Promise<{ sale: SaleDetailView; warnings: string[] }> {
-    if (dto.payment && !actor.permissions.includes(PERMISSIONS.SALES_COLLECT)) {
+    if (dto.payment && !can(actor, PERMISSIONS.SALES_COLLECT)) {
       throw new ForbiddenException(
         `Registrar un pago requiere el permiso ${PERMISSIONS.SALES_COLLECT}`,
+      );
+    }
+    const customCommission =
+      dto.commission || dto.lines.some((l) => l.commission);
+    if (customCommission && !can(actor, PERMISSIONS.SALES_COMMISSIONS)) {
+      throw new ForbiddenException(
+        `Cambiar la comisión requiere el permiso ${PERMISSIONS.SALES_COMMISSIONS}`,
       );
     }
     const channel = dto.channel ?? SaleChannel.DIRECT;
@@ -239,8 +361,12 @@ export class SalesService {
     assertChannel(channel, eventName);
     const soldOn = dto.soldOn ?? today();
     assertNotFuture(soldOn, 'La fecha de la venta');
-    assertDueOn(dto.dueOn, soldOn);
+    const plan = dto.paymentPlan;
+    if (plan && !dto.payment) {
+      throw new DomainError('Una venta a crédito necesita un pago inicial');
+    }
 
+    const sellerId = await this.resolveSeller(actor, dto.sellerId ?? null);
     const customer = await this.customers.get(dto.customerId);
     const animals = await this.offers.sellable(
       dto.lines.map((l) => l.animalId),
@@ -264,8 +390,11 @@ export class SalesService {
       }
       return { amount: animal.price, currency: animal.priceCurrency };
     });
+    // En crédito el tipo de cambio del día de la venta es el del contrato.
     const exchangeRate =
-      currency === Currency.USD || amounts.some((a) => a.currency !== currency)
+      plan ||
+      currency === Currency.USD ||
+      amounts.some((a) => a.currency !== currency)
         ? await this.rates.required(soldOn)
         : null;
     const prices = amounts.map((a) =>
@@ -273,26 +402,63 @@ export class SalesService {
     );
     const discount = dto.discount ?? 0;
     const { total } = saleTotals(prices, discount);
+    const sale = { currency, isCredit: !!plan, exchangeRate };
     const payment = dto.payment
-      ? await this.paymentData(dto.payment, currency)
+      ? await this.paymentData(actor, dto.payment, sale, PaymentKind.PAYMENT)
       : null;
-    const applied = payment ? settlePayment(payment, currency, total) : 0;
-    const seller = dto.sellerId
-      ? await this.sellerCommission(
-          dto.sellerId,
-          saleToBs(total, { currency, exchangeRate }),
-        )
-      : null;
+    const applied = payment
+      ? settlePayment(payment, currency, total, payment.discount)
+      : 0;
+
+    let credit = null;
+    if (plan) {
+      const down = fromCents(toCents(applied) + toCents(payment!.discount));
+      const built = buildPlan(
+        plan,
+        fromCents(toCents(total) - toCents(down)),
+        soldOn,
+        currency,
+      );
+      credit = {
+        interestPercent: built.interestPercent,
+        interestAmount: built.interestAmount,
+        lateFeePercent: built.lateFeePercent,
+        installments: [{ dueOn: soldOn, amount: down }, ...built.installments],
+      };
+    }
+
+    // Comisión de cada animal: la indicada, la de la venta, la de su oferta o
+    // la del vendedor; sobre su precio en Bs con su parte del descuento.
+    const seller = sellerId ? await this.activeSeller(sellerId) : null;
+    if (!seller && customCommission) {
+      throw new DomainError('Para indicar la comisión, elija el vendedor');
+    }
+    const nets = netLinePrices(prices, discount);
+    const commissions: (LineCommission | null)[] = dto.lines.map((line, i) => {
+      if (!seller) return null;
+      const offer = animals.get(line.animalId)!.offerCommission;
+      const rule = line.commission ??
+        dto.commission ??
+        offer ?? {
+          type: seller.commissionType,
+          value: seller.commissionValue,
+        };
+      return lineCommission(rule, saleToBs(nets[i], sale));
+    });
 
     const warnings: string[] = [];
-    const lines: { animal: Animal; price: number }[] = [];
+    const lines: SaleRowLine[] = [];
     for (const [i, line] of dto.lines.entries()) {
       const change = await this.changeStatus.prepare(actor, line.animalId, {
         status: AnimalStatus.SOLD,
         date: soldOn,
         reason: `Vendido a ${customer.name}${eventName ? ` (${eventName})` : ''}`,
       });
-      lines.push({ animal: change.animal, price: prices[i] });
+      lines.push({
+        animal: change.animal,
+        price: prices[i],
+        commission: commissions[i],
+      });
       const { label } = animals.get(line.animalId)!;
       warnings.push(...change.warnings.map((w) => `${label}: ${w}`));
     }
@@ -303,14 +469,20 @@ export class SalesService {
         eventName,
         customerId: customer.id,
         soldOn,
-        dueOn: dto.dueOn ?? null,
         currency,
         exchangeRate,
         discount,
         notes: cleanText(dto.notes),
-        seller,
+        seller: seller && {
+          id: seller.id,
+          commissionType: dto.commission?.type ?? seller.commissionType,
+          commissionValue: dto.commission?.value ?? seller.commissionValue,
+          commissionAmount: sumAmounts(commissions.map((c) => c!.amount)),
+        },
         lines,
         payment: payment && { ...payment, applied },
+        credit,
+        returnTerms: dto.returnTerms ?? null,
       },
       today(),
       actor.id,
@@ -318,19 +490,27 @@ export class SalesService {
     return { sale: await this.get(actor, id), warnings };
   }
 
-  /** Solo la fecha de pago y las notas: lo demás se corrige anulando. */
+  /** Las notas y el plazo de devolución: lo demás se corrige anulando. */
   async update(
-    actor: AuthenticatedUser,
+    actor: Actor,
     id: string,
     dto: UpdateSaleDto,
   ): Promise<SaleDetailView> {
-    const sale = await this.find(id);
-    if (dto.dueOn !== undefined) assertDueOn(dto.dueOn, sale.soldOn);
+    const sale = await this.find(actor, id);
+    this.assertCanModify(actor, sale, 'la venta');
     await this.repository.update(
       id,
       {
-        dueOn: dto.dueOn === undefined ? sale.dueOn : dto.dueOn,
         notes: dto.notes === undefined ? sale.notes : cleanText(dto.notes),
+        returnTerms:
+          dto.returnTerms === undefined
+            ? sale.returnDays === null
+              ? null
+              : {
+                  days: sale.returnDays,
+                  penaltyPercent: sale.returnPenaltyPercent!,
+                }
+            : dto.returnTerms,
       },
       actor.id,
     );
@@ -339,16 +519,17 @@ export class SalesService {
 
   /** Anula la venta: sus animales vuelven al inventario y queda el documento. */
   async cancel(
-    actor: AuthenticatedUser,
+    actor: Actor,
     id: string,
     reason: string,
   ): Promise<SaleDetailView> {
     const clean = cleanText(reason);
     if (!clean) throw new DomainError('Indique el motivo de la anulación');
-    await this.find(id);
+    const sale = await this.find(actor, id);
+    this.assertCanModify(actor, sale, 'la venta');
     const lines = await this.repository.findLines(id);
     const animals: Animal[] = [];
-    for (const line of lines) {
+    for (const line of lines.filter((l) => l.isActive)) {
       const change = await this.changeStatus.prepare(actor, line.animal.id, {
         status: AnimalStatus.ALIVE,
       });
@@ -358,56 +539,166 @@ export class SalesService {
     return this.get(actor, id);
   }
 
+  // ---------- Devoluciones ----------
+
+  /**
+   * Devolución de animales dentro del plazo de la venta: vuelven a la cabaña,
+   * su comisión se anula y se cobra la multa (y los daños, si hay).
+   */
+  async createReturn(
+    actor: Actor,
+    saleId: string,
+    dto: CreateReturnDto,
+  ): Promise<SaleDetailView> {
+    const sale = await this.find(actor, saleId);
+    if (sale.cancelledAt) {
+      throw new DomainError(`La venta N.º ${sale.number} está anulada`);
+    }
+    if (sale.returnDays === null) {
+      throw new DomainError(
+        'La venta no tiene plazo de devolución: no admite devoluciones',
+      );
+    }
+    const reason = cleanText(dto.reason);
+    if (!reason) throw new DomainError('Indique la justificación');
+    const returnedOn = dto.returnedOn ?? today();
+    assertNotFuture(returnedOn, 'La fecha de la devolución');
+    if (returnedOn < sale.soldOn) {
+      throw new DomainError('La devolución no puede ser anterior a la venta');
+    }
+    const deadline = returnDeadline(sale.soldOn, sale.returnDays);
+    if (returnedOn > deadline || today() > deadline) {
+      throw new DomainError(
+        `El plazo de devolución venció el ${formatDate(deadline)}`,
+      );
+    }
+    const lines = await this.repository.findLines(saleId);
+    const nets = netLinePrices(
+      lines.map((l) => l.price),
+      sale.discount,
+    );
+    const chosen = dto.lineIds.map((lineId) => {
+      const index = lines.findIndex((l) => l.id === lineId);
+      if (index < 0) {
+        throw new NotFoundException('El animal no pertenece a esta venta');
+      }
+      if (!lines[index].isActive) {
+        throw new DomainError(`${label(lines[index].animal)} ya fue devuelto`);
+      }
+      return { line: lines[index], net: nets[index] };
+    });
+    const creditAmount = sumAmounts(chosen.map((c) => c.net));
+    const penaltyPercent = sale.returnPenaltyPercent!;
+    const animals: Animal[] = [];
+    for (const { line } of chosen) {
+      const change = await this.changeStatus.prepare(actor, line.animal.id, {
+        status: AnimalStatus.ALIVE,
+      });
+      animals.push(change.animal);
+    }
+    await this.repository.createReturn(
+      saleId,
+      {
+        returnedOn,
+        reason,
+        penaltyPercent,
+        creditAmount,
+        penaltyAmount: percentOf(creditAmount, penaltyPercent),
+        damagesAmount: dto.damages ?? 0,
+        damagesDetail: cleanText(dto.damagesDetail),
+        lineIds: dto.lineIds,
+        animals,
+      },
+      actor.id,
+    );
+    return this.get(actor, saleId);
+  }
+
   // ---------- Pagos ----------
 
   async addPayment(
-    actor: AuthenticatedUser,
+    actor: Actor,
     saleId: string,
     dto: CreatePaymentDto,
   ): Promise<SaleDetailView> {
-    const sale = await this.find(saleId);
-    const payment = await this.paymentData(dto, sale.currency);
-    await this.repository.addPayment(saleId, payment, actor.id);
+    const sale = await this.find(actor, saleId);
+    const payment = await this.paymentData(
+      actor,
+      dto,
+      sale,
+      PaymentKind.PAYMENT,
+    );
+    await this.repository.addPayment(saleId, payment, today(), actor.id);
+    return this.get(actor, saleId);
+  }
+
+  /** Devuelve al cliente el saldo a su favor (después de una devolución). */
+  async addRefund(
+    actor: Actor,
+    saleId: string,
+    dto: CreateRefundDto,
+  ): Promise<SaleDetailView> {
+    const sale = await this.find(actor, saleId);
+    const payment = await this.paymentData(
+      actor,
+      dto,
+      sale,
+      PaymentKind.REFUND,
+    );
+    await this.repository.addPayment(saleId, payment, today(), actor.id);
     return this.get(actor, saleId);
   }
 
   async voidPayment(
-    actor: AuthenticatedUser,
+    actor: Actor,
     saleId: string,
     paymentId: string,
     reason: string,
   ): Promise<SaleDetailView> {
     const clean = cleanText(reason);
     if (!clean) throw new DomainError('Indique el motivo de la anulación');
+    await this.find(actor, saleId);
+    const payment = (await this.repository.findPayments(saleId)).find(
+      (p) => p.id === paymentId,
+    );
+    if (!payment) throw new NotFoundException('Pago no encontrado');
+    this.assertCanModify(actor, payment, 'el pago');
     await this.repository.voidPayment(saleId, paymentId, clean, actor.id);
     return this.get(actor, saleId);
   }
 
   /** Recibo de pago en PDF. El de un pago anulado sale marcado como ANULADO. */
   async receipt(
+    actor: Actor,
     saleId: string,
     paymentId: string,
   ): Promise<{ fileName: string; content: Buffer }> {
-    const sale = await this.find(saleId);
-    const [lines, payments] = await Promise.all([
+    const sale = await this.find(actor, saleId);
+    const [lines, payments, installments] = await Promise.all([
       this.repository.findLines(saleId),
       this.repository.findPayments(saleId),
+      this.repository.findInstallments(saleId),
     ]);
     const payment = payments.find((p) => p.id === paymentId);
     if (!payment) throw new NotFoundException('Pago no encontrado');
     // Lo cobrado hasta este recibo: reimprimirlo después no cambia el saldo.
-    const paid = sumAmounts(
+    const settled = sumAmounts(
       payments
         .filter((p) => !p.voidedAt && p.receiptNumber <= payment.receiptNumber)
-        .map((p) => p.appliedAmount),
+        .map((p) =>
+          p.kind === PaymentKind.REFUND
+            ? -p.appliedAmount
+            : p.appliedAmount + p.discount,
+        ),
     );
     const content = await this.pdf.receipt({
       farm: farmProfile(this.config),
       sale,
       customer: await this.customers.get(sale.customer.id),
-      lines,
+      lines: lines.filter((l) => l.isActive || !sale.cancelledAt),
       payment,
-      balance: balanceOf(sale.total, paid),
+      balance: balanceOf(sale.total, settled),
+      installments: installmentStates(installments, settled, payment.paidOn),
     });
     return {
       fileName: `recibo-${String(payment.receiptNumber).padStart(5, '0')}.pdf`,
@@ -415,14 +706,72 @@ export class SalesService {
     };
   }
 
+  // ---------- Comprobantes ----------
+
+  /** Sube el comprobante; después se indica su id al registrar el pago. */
+  async uploadProof(
+    actor: Actor,
+    upload: { content: Buffer; originalName: string },
+  ): Promise<ProofView & { id: string }> {
+    const type = detectDocumentFileType(upload.content);
+    if (!type) {
+      throw new BadRequestException(
+        'El comprobante debe ser un PDF o una imagen JPG, PNG o WEBP',
+      );
+    }
+    const id = new UUID().getValue();
+    const proof = {
+      id,
+      fileKey: `sales/payment-proofs/${id}.${type.extension}`,
+      fileName: sanitizeFileName(
+        upload.originalName,
+        `comprobante.${type.extension}`,
+      ),
+      mimeType: type.mimeType,
+      sizeBytes: upload.content.length,
+    };
+    await this.files.save(proof.fileKey, upload.content, proof.mimeType);
+    try {
+      await this.repository.createProof(proof, actor.id);
+    } catch (error) {
+      await this.deleteFileQuietly(proof.fileKey);
+      throw error;
+    }
+    // Limpieza: los comprobantes que nadie usó en un día.
+    for (const key of await this.repository.deleteUnusedProofs()) {
+      await this.deleteFileQuietly(key);
+    }
+    return {
+      id,
+      fileName: proof.fileName,
+      mimeType: proof.mimeType,
+      sizeBytes: proof.sizeBytes,
+    };
+  }
+
+  async proofFile(
+    actor: Actor,
+    saleId: string,
+    paymentId: string,
+  ): Promise<{ file: ProofView; content: Buffer }> {
+    await this.find(actor, saleId);
+    const proof = await this.repository.findProofOfPayment(saleId, paymentId);
+    if (!proof) throw new NotFoundException('El pago no tiene comprobante');
+    const content = await this.files.read(proof.fileKey);
+    if (!content) {
+      throw new NotFoundException('No se encontró el archivo del comprobante');
+    }
+    return { file: proof, content };
+  }
+
   // ---------- Comisiones ----------
 
   async payCommission(
-    actor: AuthenticatedUser,
+    actor: Actor,
     saleId: string,
     paidOn: string = today(),
   ): Promise<SaleDetailView> {
-    const sale = await this.find(saleId);
+    const sale = await this.find(actor, saleId);
     assertNotFuture(paidOn, 'La fecha de pago');
     if (paidOn < sale.soldOn) {
       throw new DomainError(
@@ -434,71 +783,178 @@ export class SalesService {
   }
 
   async undoCommissionPayment(
-    actor: AuthenticatedUser,
+    actor: Actor,
     saleId: string,
   ): Promise<SaleDetailView> {
+    await this.find(actor, saleId);
     await this.repository.setCommissionPaid(saleId, null, actor.id);
     return this.get(actor, saleId);
   }
 
   // ---------- Privados ----------
 
-  private async find(id: string): Promise<SaleRow> {
+  /** La venta, si el usuario puede verla (si no, 404). */
+  private async find(actor: Actor, id: string): Promise<SaleRow> {
     const sale = await this.repository.findById(id);
-    if (!sale) throw new NotFoundException('Venta no encontrada');
+    if (!sale || (ownerFilter(actor) && !isOwn(sale, actor))) {
+      throw new NotFoundException('Venta no encontrada');
+    }
     return sale;
   }
 
-  /** Si se paga en otra moneda, hace falta el tipo de cambio de ese día. */
-  private async paymentData(
-    dto: CreatePaymentDto,
-    saleCurrency: Currency,
-  ): Promise<PaymentData> {
-    const paidOn = dto.paidOn ?? today();
-    assertNotFuture(paidOn, 'La fecha del pago');
-    const currency = dto.currency ?? saleCurrency;
-    return {
-      paidOn,
-      amount: dto.amount,
-      currency,
-      exchangeRate:
-        currency === saleCurrency ? null : await this.rates.required(paidOn),
-      method: dto.method,
-      reference: cleanText(dto.reference),
-      notes: cleanText(dto.notes),
-    };
+  private assertCanModify(
+    actor: Actor,
+    record: { createdAt: Date; createdBy: string | null },
+    what: string,
+  ): void {
+    const reason = editBlockReason(
+      record,
+      actor.id,
+      can(actor, PERMISSIONS.SALES_OVERRIDE),
+      what,
+    );
+    if (reason) throw new ForbiddenException(reason);
   }
 
-  /** Comisión en Bs, sobre el total de la venta en Bs. */
-  private async sellerCommission(sellerId: string, total: number) {
+  /** Un vendedor con usuario vende siempre a su nombre. */
+  private async resolveSeller(
+    actor: Actor,
+    requested: string | null,
+  ): Promise<string | null> {
+    const own = await this.customers.sellerOfUser(actor.id);
+    if (!own) return requested;
+    if (
+      requested &&
+      requested !== own.id &&
+      !can(actor, PERMISSIONS.SALES_OVERRIDE)
+    ) {
+      throw new ForbiddenException(
+        'Un vendedor solo registra ventas a su nombre',
+      );
+    }
+    return requested ?? own.id;
+  }
+
+  private async activeSeller(sellerId: string) {
     const seller = await this.customers.getSeller(sellerId);
     if (!seller.isActive) {
       throw new DomainError(`El vendedor ${seller.name} está desactivado`);
     }
+    return seller;
+  }
+
+  /**
+   * Arma el pago. Si es en otra moneda hace falta el tipo de cambio de ese
+   * día; en una venta a crédito, sin pasar el del contrato.
+   */
+  private async paymentData(
+    actor: Actor,
+    dto: CreatePaymentDto | CreateRefundDto,
+    sale: {
+      currency: Currency;
+      isCredit: boolean;
+      exchangeRate: number | null;
+    },
+    kind: PaymentKind,
+  ): Promise<PaymentData> {
+    const paidOn = dto.paidOn ?? today();
+    assertNotFuture(paidOn, 'La fecha del pago');
+    const currency = dto.currency ?? sale.currency;
+    let exchangeRate: number | null = null;
+    if (currency !== sale.currency) {
+      const ofDay = await this.rates.required(paidOn);
+      exchangeRate =
+        sale.isCredit && sale.exchangeRate
+          ? creditRate(sale.exchangeRate, ofDay)
+          : ofDay;
+    }
+    if (PROOF_REQUIRED.has(dto.method) && !dto.proofId) {
+      throw new DomainError(
+        'Adjunte el comprobante del pago (obligatorio en QR y transferencia)',
+      );
+    }
+    if (dto.proofId) {
+      const proof = await this.repository.findProof(dto.proofId);
+      if (!proof) throw new NotFoundException('Comprobante no encontrado');
+      if (proof.paymentId) {
+        throw new DomainError('El comprobante ya está en otro pago');
+      }
+      if (
+        proof.createdBy !== actor.id &&
+        !can(actor, PERMISSIONS.SALES_OVERRIDE)
+      ) {
+        throw new ForbiddenException('El comprobante lo subió otro usuario');
+      }
+    }
     return {
-      id: seller.id,
-      commissionType: seller.commissionType,
-      commissionValue: seller.commissionValue,
-      commissionAmount: commissionAmount(
-        { type: seller.commissionType, value: seller.commissionValue },
-        total,
-      ),
+      kind,
+      paidOn,
+      amount: dto.amount,
+      currency,
+      exchangeRate,
+      method: dto.method,
+      reference: cleanText(dto.reference),
+      notes: cleanText(dto.notes),
+      discount:
+        kind === PaymentKind.PAYMENT
+          ? ((dto as CreatePaymentDto).discount ?? 0)
+          : 0,
+      proofId: dto.proofId ?? null,
     };
   }
+
+  private async deleteFileQuietly(key: string): Promise<void> {
+    try {
+      await this.files.delete(key);
+    } catch (error) {
+      this.logger.warn(`No se pudo borrar ${key}: ${String(error)}`);
+    }
+  }
 }
+
+type SaleRowLine = {
+  animal: Animal;
+  price: number;
+  commission: LineCommission | null;
+};
 
 const today = () => todayInBolivia();
 
-function assertNotFuture(date: string, label: string): void {
-  if (date > today()) throw new DomainError(`${label} no puede ser futura`);
+const formatDate = (date: string) => date.split('-').reverse().join('/');
+
+const label = (animal: { earTag: string | null; name: string | null }) =>
+  animal.earTag ?? animal.name ?? 'El animal';
+
+/** Lo que falta cobrar; negativo: saldo a favor del cliente. */
+export const saleBalance = (sale: SaleRow) =>
+  balanceOf(sale.total, sale.paid + sale.discounts);
+
+function lineCommission(
+  rule: CommissionDto | { type: CommissionType; value: number },
+  netBs: number,
+): LineCommission {
+  assertCommission(rule);
+  if (rule.type === CommissionType.FIXED) {
+    if (toCents(rule.value) > toCents(netBs)) {
+      throw new DomainError(
+        `La comisión (${formatMoney(rule.value, Currency.BOB)}) no puede ser mayor que el precio del animal`,
+      );
+    }
+    return { ...rule, amount: rule.value };
+  }
+  return { ...rule, amount: percentOf(netBs, rule.value) };
 }
 
-function assertDueOn(dueOn: string | null | undefined, soldOn: string): void {
-  if (dueOn && dueOn < soldOn) {
-    throw new DomainError(
-      'La fecha límite de pago no puede ser anterior a la venta',
-    );
-  }
+function canSeeCommission(sale: SaleRow, actor: Actor): boolean {
+  return (
+    canSeeAmounts(actor) &&
+    (can(actor, PERMISSIONS.SALES_COMMISSIONS) ||
+      (sale.sellerUserId !== null && sale.sellerUserId === actor.id))
+  );
+}
+
+function assertNotFuture(date: string, label: string): void {
+  if (date > today()) throw new DomainError(`${label} no puede ser futura`);
 }
 
 function assertPeriod({ from, to }: { from?: string; to?: string }): void {
@@ -509,13 +965,14 @@ function assertPeriod({ from, to }: { from?: string; to?: string }): void {
   }
 }
 
-export function presentSale(
-  sale: SaleRow,
-  actor: Pick<AuthenticatedUser, 'permissions'>,
-): SaleView {
+export function presentSale(sale: SaleRow, actor: Actor): SaleView {
   const cancelled = sale.cancelledAt !== null;
-  const balance = balanceOf(sale.total, sale.paid);
+  const settled = sale.paid + sale.discounts;
   const amounts = canSeeAmounts(actor);
+  const deadline =
+    sale.returnDays === null
+      ? null
+      : returnDeadline(sale.soldOn, sale.returnDays);
   return {
     id: sale.id,
     number: sale.number,
@@ -528,39 +985,64 @@ export function presentSale(
     dueOn: sale.dueOn,
     notes: sale.notes,
     animals: sale.animals,
-    collectionStatus: cancelled
-      ? null
-      : collectionStatus(sale.total, sale.paid),
-    overdue:
-      !cancelled && sale.dueOn !== null && sale.dueOn < today() && balance > 0,
+    collectionStatus: cancelled ? null : collectionStatus(sale.total, settled),
+    overdue: sale.overdue,
     currency: sale.currency,
     exchangeRate: sale.exchangeRate,
+    credit: sale.isCredit
+      ? {
+          interestPercent: sale.interestPercent,
+          lateFeePercent: sale.lateFeePercent,
+        }
+      : null,
+    returnTerms:
+      deadline === null
+        ? null
+        : {
+            days: sale.returnDays!,
+            penaltyPercent: sale.returnPenaltyPercent!,
+            deadline,
+            open: !cancelled && today() <= deadline && sale.animals > 0,
+          },
     ...(amounts
       ? {
           amounts: {
             subtotal: sale.subtotal,
             discount: sale.discount,
+            returned: sale.returned,
+            charges: sale.charges,
+            interest: sale.interestAmount,
+            lateFees: sale.lateFees,
             total: sale.total,
             paid: sale.paid,
+            discounts: sale.discounts,
             // Una venta anulada no se cobra.
-            balance: cancelled ? 0 : balance,
+            balance: cancelled ? 0 : saleBalance(sale),
             totalBs: saleToBs(sale.total, sale),
           },
         }
       : {}),
-    ...(amounts && actor.permissions.includes(PERMISSIONS.SALES_COMMISSIONS)
+    ...(canSeeCommission(sale, actor)
       ? {
           commission:
-            sale.commissionType === null
+            sale.commissionAmount === null
               ? null
               : {
                   type: sale.commissionType,
-                  value: sale.commissionValue!,
-                  amount: sale.commissionAmount!,
+                  value: sale.commissionValue,
+                  amount: sale.commissionAmount,
                   paidOn: sale.commissionPaidOn,
                 },
         }
       : {}),
+    canModify:
+      !cancelled &&
+      editBlockReason(
+        sale,
+        actor.id,
+        can(actor, PERMISSIONS.SALES_OVERRIDE),
+        'la venta',
+      ) === null,
     cancelledAt: sale.cancelledAt,
     cancelReason: sale.cancelReason,
     createdAt: sale.createdAt,

@@ -24,6 +24,8 @@ export enum NotificationType {
   GENERAL_VACCINATION = 'GENERAL_VACCINATION',
   /** Animales que cumplieron la cuarentena (ubicación o lote de cuarentena). */
   QUARANTINE_DONE = 'QUARANTINE_DONE',
+  /** Cuota de un plan de pagos por vencer (3 días), que vence hoy o vencida. */
+  INSTALLMENT_DUE = 'INSTALLMENT_DUE',
 }
 
 /** A qué pantalla lleva la notificación (el frontend arma la ruta). */
@@ -36,6 +38,8 @@ export enum NotificationTarget {
   LOCATION = 'LOCATION',
   /** target_id = id del lote de manejo. */
   ANIMAL_GROUP = 'ANIMAL_GROUP',
+  /** target_id = id de la venta. */
+  SALE = 'SALE',
 }
 
 /** Días antes del parto probable en que se avisa (0 = el día del parto). */
@@ -47,6 +51,9 @@ export const BIRTH_ALERT_DAYS = [10, 5, 2, 1, 0] as const;
  */
 export const GENERAL_VACCINATION_ALERT_DAYS = [30, 7, 1, 0] as const;
 
+/** Días antes del vencimiento de una cuota en que se avisa por primera vez. */
+export const INSTALLMENT_ALERT_DAYS = 3;
+
 /** Quién recibe cada tipo de aviso: los usuarios activos con este permiso. */
 export const NOTIFICATION_PERMISSION: Record<NotificationType, PermissionCode> =
   {
@@ -56,6 +63,7 @@ export const NOTIFICATION_PERMISSION: Record<NotificationType, PermissionCode> =
     [NotificationType.HEALTH_DUE]: PERMISSIONS.HEALTH_WRITE,
     [NotificationType.GENERAL_VACCINATION]: PERMISSIONS.HEALTH_WRITE,
     [NotificationType.QUARANTINE_DONE]: PERMISSIONS.ANIMALS_MOVE,
+    [NotificationType.INSTALLMENT_DUE]: PERMISSIONS.SALES_READ_ALL,
   };
 
 /** Permiso para ver y justificar cada tipo de control. */

@@ -6,6 +6,7 @@ import {
 import {
   BIRTH_ALERT_DAYS,
   CONTROL_LABEL,
+  INSTALLMENT_ALERT_DAYS,
   CONTROL_NOTIFICATION,
   ControlType,
   NotificationTarget,
@@ -21,6 +22,7 @@ import {
 import {
   CONTROLS_REPOSITORY,
   ControlCounts,
+  DueInstallmentRow,
   NOTIFICATIONS_REPOSITORY,
   UpcomingBirthRow,
 } from '../domain/notifications.repository.interface';
@@ -60,6 +62,10 @@ export interface DailyRunResult {
   controls: Record<ControlType, ControlCounts & { notified: boolean }>;
   /** Grupos de animales que cumplieron la cuarentena (avisados o ya avisados). */
   quarantines: number;
+  /** Cuotas que recibieron recargo por mora hoy. */
+  lateFees: number;
+  /** Cuotas pendientes avisadas o ya avisadas (por vencer, hoy o vencidas). */
+  installments: number;
   created: number;
   purged: number;
 }
@@ -200,6 +206,33 @@ export class DailyAlertsService {
       )
     ).length;
 
+    // 5. Plan de pagos: recargo por mora y aviso de cada cuota a 3 días, el
+    //    día del vencimiento y una vez vencida.
+    const lateFees = await this.controls.applyLateFees(today);
+    const dueRows = await this.controls.installmentsDue(
+      today,
+      addDays(today, INSTALLMENT_ALERT_DAYS),
+    );
+    const installmentItems = dueRows.map((row) => {
+      const daysLeft = daysBetween(today, row.dueOn);
+      const stage =
+        daysLeft < 0 ? 'overdue' : daysLeft === 0 ? 'today' : 'soon';
+      return {
+        title: installmentTitle(row, daysLeft),
+        body: installmentBody(row),
+        targetType: NotificationTarget.SALE,
+        targetId: row.saleId,
+        targetFilter: null,
+        dedupKey: `installment:${row.installmentId}:${stage}`,
+      };
+    });
+    created += (
+      await this.dispatcher.publish(
+        NotificationType.INSTALLMENT_DUE,
+        installmentItems,
+      )
+    ).length;
+
     const purged = await this.repository.purge(PURGE_READ_DAYS, PURGE_ANY_DAYS);
     this.logger.log(
       `Revisión del ${today}: ${birthItems.length} avisos de parto, ${created} notificaciones nuevas, ${purged} viejas borradas`,
@@ -210,10 +243,30 @@ export class DailyAlertsService {
       generalVaccination,
       controls,
       quarantines: cohorts.length,
+      lateFees,
+      installments: installmentItems.length,
       created,
       purged,
     };
   }
+}
+
+const money = (amount: number, currency: string) =>
+  `${currency === 'USD' ? 'US$' : 'Bs'} ${amount.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+function installmentTitle(row: DueInstallmentRow, daysLeft: number): string {
+  const what = `Cuota ${row.number} de la venta ${row.saleNumber}`;
+  if (daysLeft < 0) return `${what} vencida`;
+  if (daysLeft === 0) return `${what} vence hoy`;
+  return `${what} vence en ${daysLeft} ${daysLeft === 1 ? 'día' : 'días'}`;
+}
+
+function installmentBody(row: DueInstallmentRow): string {
+  return [
+    row.customerName,
+    `Vence el ${formatDate(row.dueOn)}`,
+    `Pendiente: ${money(row.pending, row.currency)} de ${money(row.total, row.currency)}`,
+  ].join(' · ');
 }
 
 function birthBody(b: UpcomingBirthRow): string {

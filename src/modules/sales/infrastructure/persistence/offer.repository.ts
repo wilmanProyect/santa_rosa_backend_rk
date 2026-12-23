@@ -10,7 +10,10 @@ import type {
   Species,
 } from '@modules/animals/domain/enums/animal.enums';
 import type { OfferRow, ReservationView } from '../../application/sales.views';
-import type { ReservationStatus } from '../../domain/sales.enums';
+import type {
+  CommissionType,
+  ReservationStatus,
+} from '../../domain/sales.enums';
 import { SqlConditions, animalRefSql } from './sql-conditions';
 
 export interface OfferFilters {
@@ -32,6 +35,7 @@ export interface SellableAnimal {
   offerId: string | null;
   offerPrice: number | null;
   offerCurrency: Currency | null;
+  offerCommission: { type: CommissionType; value: number } | null;
 }
 
 const parentSql = (alias: string) =>
@@ -51,6 +55,8 @@ const OFFER_FROM = `
 
 const OFFER_COLUMNS = `
   o.id, o.currency, o.list_price::float8 AS "listPrice", o.notes, o.offered_on::text AS "offeredOn",
+  CASE WHEN o.commission_type IS NOT NULL THEN json_build_object(
+    'type', o.commission_type, 'value', o.commission_value::float8) END AS commission,
   o.closed_on::text AS "closedOn", o.close_reason AS "closeReason",
   json_build_object('id', a.id, 'earTag', a.ear_tag, 'name', a.name, 'species', a.species,
     'sex', a.sex, 'birthDate', a.birth_date::text, 'breed', b.name,
@@ -111,7 +117,9 @@ export class OfferRepository {
     const rows = await this.db.query<SellableAnimal[]>(
       `SELECT a.id, COALESCE(a.ear_tag, a.name, 'Animal ' || left(a.id::text, 8)) AS label,
               a.status, a.is_external AS "isExternal", a.price::float8 AS price, a.price_currency AS "priceCurrency",
-              o.id AS "offerId", o.list_price::float8 AS "offerPrice", o.currency AS "offerCurrency"
+              o.id AS "offerId", o.list_price::float8 AS "offerPrice", o.currency AS "offerCurrency",
+              CASE WHEN o.commission_type IS NOT NULL THEN json_build_object(
+                'type', o.commission_type, 'value', o.commission_value::float8) END AS "offerCommission"
          FROM animals a
          LEFT JOIN sale_offers o ON o.animal_id = a.id AND o.closed_on IS NULL AND o.deleted_at IS NULL
         WHERE a.id = ANY($1::uuid[]) AND a.deleted_at IS NULL`,
@@ -126,6 +134,7 @@ export class OfferRepository {
       currency: Currency;
       listPrice: number;
       notes: string | null;
+      commission: { type: CommissionType; value: number } | null;
     }[],
     offeredOn: string,
     actorId: string,
@@ -135,8 +144,9 @@ export class OfferRepository {
       for (const offer of offers) {
         const id = new UUID().getValue();
         await manager.query(
-          `INSERT INTO sale_offers (id, animal_id, list_price, notes, offered_on, created_by, updated_by, currency)
-           VALUES ($1, $2, $3, $4, $5, $6, $6, $7)`,
+          `INSERT INTO sale_offers (id, animal_id, list_price, notes, offered_on, created_by, updated_by, currency,
+                                    commission_type, commission_value)
+           VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9)`,
           [
             id,
             offer.animalId,
@@ -145,6 +155,8 @@ export class OfferRepository {
             offeredOn,
             actorId,
             offer.currency,
+            offer.commission?.type ?? null,
+            offer.commission?.value ?? null,
           ],
         );
         ids.push(id);
@@ -155,13 +167,27 @@ export class OfferRepository {
 
   async update(
     id: string,
-    data: { currency: Currency; listPrice: number; notes: string | null },
+    data: {
+      currency: Currency;
+      listPrice: number;
+      notes: string | null;
+      commission: { type: CommissionType; value: number } | null;
+    },
     actorId: string,
   ): Promise<void> {
     await this.db.query(
-      `UPDATE sale_offers SET list_price = $2, notes = $3, updated_by = $4, updated_at = now(), currency = $5
+      `UPDATE sale_offers SET list_price = $2, notes = $3, updated_by = $4, updated_at = now(), currency = $5,
+                              commission_type = $6, commission_value = $7
         WHERE id = $1`,
-      [id, data.listPrice, data.notes, actorId, data.currency],
+      [
+        id,
+        data.listPrice,
+        data.notes,
+        actorId,
+        data.currency,
+        data.commission?.type ?? null,
+        data.commission?.value ?? null,
+      ],
     );
   }
 

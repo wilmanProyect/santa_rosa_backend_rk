@@ -13,11 +13,16 @@ import {
   daysBetween,
 } from '@modules/animals/domain/models/animal-event-date';
 import { ControlType } from '../../domain/notification.enums';
+import {
+  applyAllLateFees,
+  dueInstallments,
+} from '@modules/sales/infrastructure/persistence/sale.repository';
 import type { NotificationSettings } from '../../domain/notification-rules';
 import {
   ControlCounts,
   ControlItem,
   ControlQuery,
+  DueInstallmentRow,
   IControlsRepository,
   JustificationRow,
   QuarantineCohortRow,
@@ -410,5 +415,13 @@ export class ControlsTypeormRepository implements IControlsRepository {
       sireName: r.sire_name,
       fetusCount: r.fetus_count,
     }));
+  }
+
+  applyLateFees(today: string): Promise<number> {
+    return applyAllLateFees(this.db, today);
+  }
+
+  installmentsDue(today: string, until: string): Promise<DueInstallmentRow[]> {
+    return dueInstallments(this.db, today, until);
   }
 }

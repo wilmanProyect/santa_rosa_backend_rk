@@ -12,7 +12,9 @@ import type {
   CommissionType,
   CustomerDocumentType,
   CustomerType,
+  InstallmentStatus,
   OfferCloseReason,
+  PaymentKind,
   PaymentMethod,
   ReservationStatus,
   SaleChannel,
@@ -54,6 +56,8 @@ export interface SellerView {
   commissionType: CommissionType;
   commissionValue: number;
   isActive: boolean;
+  /** Usuario con el que vende; nulo si las ventas las carga otro. */
+  user: { id: string; username: string; name: string } | null;
 }
 
 export interface ReservationView {
@@ -74,6 +78,8 @@ export interface OfferRow {
   id: string;
   currency: Currency;
   listPrice: number;
+  /** Comisión del animal (o del lote); nula: la del vendedor. */
+  commission: { type: CommissionType; value: number } | null;
   notes: string | null;
   offeredOn: string;
   closedOn: string | null;
@@ -101,7 +107,12 @@ export interface OfferRow {
 }
 
 /** Animal del catálogo de venta. */
-export interface OfferView extends Omit<OfferRow, 'weighings' | 'listPrice'> {
+export interface OfferView extends Omit<
+  OfferRow,
+  'weighings' | 'listPrice' | 'commission'
+> {
+  /** Solo con animals:read-price. */
+  commission?: { type: CommissionType; value: number } | null;
   /** Solo con animals:read-price. En la moneda de la oferta. */
   listPrice?: number;
   /** Equivalente en Bs con el último tipo de cambio; nulo si no hay ninguno. */
@@ -128,20 +139,40 @@ export interface SaleRow {
   eventName: string | null;
   customer: NamedRef;
   seller: NamedRef | null;
+  /** Usuario del vendedor (para ver solo las propias). No sale en la API. */
+  sellerUserId: string | null;
   soldOn: string;
   dueOn: string | null;
   notes: string | null;
+  /** Animales vigentes (sin los devueltos). */
   animals: number;
   currency: Currency;
-  /** Bs por dólar en la fecha de la venta; nulo si no se usó. */
+  /** Bs por dólar en la fecha de la venta (en crédito, el del contrato). */
   exchangeRate: number | null;
+  /** Precio de todos los animales, también los devueltos. */
   subtotal: number;
   discount: number;
+  /** Valor de los animales devueltos (con su parte del descuento). */
+  returned: number;
+  /** Multas y daños de las devoluciones. */
+  charges: number;
+  interestAmount: number;
+  lateFees: number;
   total: number;
+  /** Cobrado menos lo devuelto al cliente. */
   paid: number;
+  /** Descuentos hechos en los pagos. */
+  discounts: number;
+  isCredit: boolean;
+  interestPercent: number | null;
+  lateFeePercent: number | null;
+  returnDays: number | null;
+  returnPenaltyPercent: number | null;
+  /** Tiene cuotas vencidas impagas (o pasó la fecha límite de las ventas anteriores). */
+  overdue: boolean;
   commissionType: CommissionType | null;
   commissionValue: number | null;
-  /** En Bs. */
+  /** En Bs: la suma de los animales vigentes. */
   commissionAmount: number | null;
   commissionPaidOn: string | null;
   cancelledAt: Date | null;
@@ -154,11 +185,26 @@ export interface SaleLineRow {
   id: string;
   animal: AnimalRef;
   price: number;
+  /** Falso si se devolvió (o si la venta está anulada). */
+  isActive: boolean;
+  returnId: string | null;
+  commissionType: CommissionType | null;
+  commissionValue: number | null;
+  /** En Bs; 0 si el animal se devolvió. */
+  commissionAmount: number | null;
+}
+
+export interface ProofView {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
 }
 
 export interface PaymentRow {
   id: string;
   receiptNumber: number;
+  /** PAYMENT: pago del cliente. REFUND: dinero devuelto al cliente. */
+  kind: PaymentKind;
   paidOn: string;
   amount: number;
   currency: Currency;
@@ -166,17 +212,47 @@ export interface PaymentRow {
   exchangeRate: number | null;
   /** Lo que descontó del saldo, en la moneda de la venta. */
   appliedAmount: number;
+  /** Descuento hecho en este pago, en la moneda de la venta. */
+  discount: number;
   method: PaymentMethod;
   reference: string | null;
   notes: string | null;
+  proof: ProofView | null;
   voidedAt: Date | null;
   voidReason: string | null;
   createdAt: Date;
+  createdBy: string | null;
+}
+
+export interface InstallmentView {
+  id: string;
+  /** 0: pago inicial. */
+  number: number;
+  dueOn: string;
+  status: InstallmentStatus;
+  amount?: number;
+  lateFee?: number;
+  covered?: number;
+  pending?: number;
+}
+
+export interface ReturnRow {
+  id: string;
+  returnedOn: string;
+  reason: string;
+  penaltyPercent: number;
+  creditAmount: number;
+  penaltyAmount: number;
+  damagesAmount: number;
+  damagesDetail: string | null;
+  animals: AnimalRef[];
+  createdAt: Date;
+  createdBy: string | null;
 }
 
 /**
  * Venta para la API. Los montos solo están con animals:read-price; la
- * comisión, además, con sales:commissions.
+ * comisión, además, con sales:commissions (o si es la venta del vendedor).
  */
 export interface SaleView {
   id: string;
@@ -187,32 +263,55 @@ export interface SaleView {
   customer: NamedRef;
   seller: NamedRef | null;
   soldOn: string;
+  /** Venta a crédito: vencimiento de la última cuota. */
   dueOn: string | null;
   notes: string | null;
   animals: number;
   /** Nulo si la venta está anulada. */
   collectionStatus: CollectionStatus | null;
-  /** Pasó la fecha de vencimiento y todavía tiene saldo. */
+  /** Tiene cuotas vencidas impagas. */
   overdue: boolean;
   currency: Currency;
   exchangeRate: number | null;
+  /** Plan de pagos; nulo si es al contado. */
+  credit: {
+    interestPercent: number | null;
+    lateFeePercent: number | null;
+  } | null;
+  /** Plazo de devolución; nulo si no se fijó. */
+  returnTerms: {
+    days: number;
+    penaltyPercent: number;
+    /** Último día para devolver. */
+    deadline: string;
+    /** Todavía se puede devolver. */
+    open: boolean;
+  } | null;
   /** En la moneda de la venta. */
   amounts?: {
     subtotal: number;
     discount: number;
+    returned: number;
+    charges: number;
+    interest: number;
+    lateFees: number;
     total: number;
     paid: number;
+    discounts: number;
+    /** Negativo: saldo a favor del cliente (hay que devolverle dinero). */
     balance: number;
     /** Total en Bs con el tipo de cambio de la venta. */
     totalBs: number;
   };
   /** El monto está siempre en Bs. */
   commission?: {
-    type: CommissionType;
-    value: number;
+    type: CommissionType | null;
+    value: number | null;
     amount: number;
     paidOn: string | null;
   } | null;
+  /** El usuario puede anularla o corregirla (es suya y no pasaron 20 minutos, o tiene sales:override). */
+  canModify: boolean;
   cancelledAt: Date | null;
   cancelReason: string | null;
   createdAt: Date;
@@ -220,9 +319,34 @@ export interface SaleView {
 }
 
 export interface SaleDetailView extends SaleView {
-  lines: (Omit<SaleLineRow, 'price'> & { price?: number })[];
-  payments: (Omit<PaymentRow, 'amount' | 'appliedAmount'> & {
+  lines: {
+    id: string;
+    animal: AnimalRef;
+    isActive: boolean;
+    returnId: string | null;
+    price?: number;
+    commission?: {
+      type: CommissionType;
+      value: number;
+      amount: number;
+    } | null;
+  }[];
+  payments: (Omit<
+    PaymentRow,
+    'amount' | 'appliedAmount' | 'discount' | 'createdBy'
+  > & {
     amount?: number;
     appliedAmount?: number;
+    discount?: number;
+    canVoid: boolean;
+  })[];
+  installments: InstallmentView[];
+  returns: (Omit<
+    ReturnRow,
+    'creditAmount' | 'penaltyAmount' | 'damagesAmount'
+  > & {
+    creditAmount?: number;
+    penaltyAmount?: number;
+    damagesAmount?: number;
   })[];
 }

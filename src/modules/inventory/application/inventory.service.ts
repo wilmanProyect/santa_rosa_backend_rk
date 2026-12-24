@@ -1,0 +1,857 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { FILE_STORAGE } from '@shared/application/ports/file-storage.interface';
+import type { IFileStorage } from '@shared/application/ports/file-storage.interface';
+import {
+  detectDocumentFileType,
+  sanitizeFileName,
+} from '@shared/application/document-file-type';
+import { todayInBolivia } from '@shared/domain/date-only';
+import { DomainError } from '@shared/domain/errors/domain.error';
+import { UUID } from '@shared/domain/value-objects/uuid.vo';
+import { Paginated } from '@shared/domain/paginated';
+import type { AuthenticatedUser } from '@modules/auth/domain/authenticated-user';
+import { PERMISSIONS } from '@modules/roles-permissions/domain/permission-catalog';
+import { Currency } from '@modules/exchange-rates/domain/currency';
+import { ExchangeRatesService } from '@modules/exchange-rates/application/exchange-rates.service';
+import {
+  EXPIRING_DAYS,
+  INCOMING,
+  InventoryCategory,
+  MovementType,
+  PURCHASE,
+} from '../domain/inventory.enums';
+import {
+  allocateFefo,
+  assertBatchDates,
+  assertBatchMovement,
+  assertItemUnit,
+  assertMovementAllowed,
+  assertQuantity,
+  CATEGORY_LABEL,
+  fromMilli,
+  isExpiredOn,
+  roundMoney,
+  toMilli,
+  toStockQuantity,
+  unitAmount,
+  UNIT_LABEL,
+  valueOf,
+} from '../domain/inventory-rules';
+import {
+  BatchData,
+  BatchRow,
+  CostRow,
+  InventoryRepository,
+  ItemData,
+  ItemRow,
+  MovementData,
+  MovementRow,
+  ProofView,
+} from '../infrastructure/inventory.repository';
+import type {
+  CreateBatchDto,
+  CreateInventoryItemDto,
+  CreateMovementDto,
+  InventoryCostsQueryDto,
+  ListInventoryItemsQueryDto,
+  ListMovementsQueryDto,
+  UpdateBatchDto,
+  UpdateInventoryItemDto,
+} from './inventory.dto';
+
+/** Campos con montos: sin `inventory:read-costs` no se envían. */
+const COST_FIELDS = new Set([
+  'stockValue',
+  'averageCost',
+  'unitCost',
+  'unitPrice',
+  'totalPrice',
+  'totalCost',
+  'proof',
+  'proofId',
+  'hasProof',
+  'exchangeRate',
+  'value',
+  'totalCost',
+  'cost',
+  'purchases',
+  'consumption',
+  'losses',
+  'adjustmentsIn',
+  'currency',
+]);
+
+function hideCosts<T>(data: T): T {
+  if (Array.isArray(data)) return data.map(hideCosts) as T;
+  if (data && typeof data === 'object' && !(data instanceof Date)) {
+    return Object.fromEntries(
+      Object.entries(data)
+        .filter(([key]) => !COST_FIELDS.has(key))
+        .map(([key, value]) => [key, hideCosts(value)]),
+    ) as T;
+  }
+  return data;
+}
+
+/** Tamaño máximo de un comprobante de compra. */
+export const PROOF_MAX_BYTES = 10 * 1024 * 1024;
+
+const clean = (value: string | null | undefined) => value?.trim() || null;
+const formatDate = (date: string) => date.split('-').reverse().join('/');
+
+type BatchStatus = 'OK' | 'EXPIRING' | 'EXPIRED' | 'EMPTY';
+
+function batchStatus(b: BatchRow, today: string): BatchStatus {
+  if (b.remaining <= 0) return 'EMPTY';
+  if (isExpiredOn(b.expiresOn, today)) return 'EXPIRED';
+  if (b.expiresOn && b.expiresOn <= addDays(today, EXPIRING_DAYS))
+    return 'EXPIRING';
+  return 'OK';
+}
+
+function addDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+const daysBetween = (from: string, to: string) =>
+  Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+
+const item = (row: ItemRow) => ({
+  ...row,
+  averageCost: row.stock > 0 ? roundMoney(row.stockValue / row.stock) : null,
+});
+
+export interface CostTotals {
+  purchases: number;
+  consumption: number;
+  losses: number;
+  adjustmentsIn: number;
+}
+const emptyTotals = (): CostTotals => ({
+  purchases: 0,
+  consumption: 0,
+  losses: 0,
+  adjustmentsIn: 0,
+});
+
+/** Suma una fila del reporte a sus totales. */
+function addCost(t: CostTotals, row: CostRow): void {
+  if (row.type === PURCHASE) t.purchases += row.cost;
+  else if (row.type === MovementType.CONSUMPTION) t.consumption += row.cost;
+  else if (row.type === MovementType.ADJUSTMENT_IN) t.adjustmentsIn += row.cost;
+  else t.losses += row.cost;
+}
+const rounded = (t: CostTotals): CostTotals => ({
+  purchases: roundMoney(t.purchases),
+  consumption: roundMoney(t.consumption),
+  losses: roundMoney(t.losses),
+  adjustmentsIn: roundMoney(t.adjustmentsIn),
+});
+
+/**
+ * Inventario de alimentos, medicamentos, herramientas y equipos.
+ *
+ * Cada compra es un lote con su costo unitario en Bs; consumos, ajustes y
+ * bajas salen de un lote, así cada salida vale lo que costó. El stock y su
+ * valor se calculan siempre de los lotes y movimientos.
+ */
+@Injectable()
+export class InventoryService {
+  private readonly logger = new Logger(InventoryService.name);
+
+  constructor(
+    private readonly repository: InventoryRepository,
+    private readonly exchangeRates: ExchangeRatesService,
+    @Inject(FILE_STORAGE) private readonly files: IFileStorage,
+  ) {}
+
+  /** Consumos: inventory:move. Ajustes y bajas: inventory:adjust. */
+  private assertCanMove(actor: AuthenticatedUser, type: MovementType): void {
+    const needed =
+      type === MovementType.CONSUMPTION
+        ? PERMISSIONS.INVENTORY_MOVE
+        : PERMISSIONS.INVENTORY_ADJUST;
+    if (!actor.permissions.includes(needed)) {
+      throw new ForbiddenException(
+        type === MovementType.CONSUMPTION
+          ? 'No tiene permiso para registrar consumos'
+          : 'No tiene permiso para registrar ajustes ni bajas',
+      );
+    }
+  }
+
+  private present<T>(actor: AuthenticatedUser, data: T): T {
+    return actor.permissions.includes(PERMISSIONS.INVENTORY_READ_COSTS)
+      ? data
+      : hideCosts(data);
+  }
+
+  // ── Artículos ───────────────────────────────────────────────────────────
+
+  async listItems(actor: AuthenticatedUser, query: ListInventoryItemsQueryDto) {
+    const page = await this.repository.findItems(
+      todayInBolivia(),
+      query,
+      query,
+    );
+    return this.present(actor, { ...page, items: page.items.map(item) });
+  }
+
+  async getItem(actor: AuthenticatedUser, id: string) {
+    const today = todayInBolivia();
+    const row = await this.requireItem(id);
+    const batches = await this.repository.findBatches(id);
+    return this.present(actor, {
+      ...item(row),
+      batchList: batches.map((b) => ({
+        ...b,
+        value: valueOf(b.remaining, b.unitCost),
+        status: batchStatus(b, today),
+      })),
+    });
+  }
+
+  async createItem(actor: AuthenticatedUser, dto: CreateInventoryItemDto) {
+    const data = await this.itemData(dto, null);
+    const id = await this.repository.createItem(data, actor.id);
+    return this.getItem(actor, id);
+  }
+
+  async updateItem(
+    actor: AuthenticatedUser,
+    id: string,
+    dto: UpdateInventoryItemDto,
+  ) {
+    const current = await this.requireItem(id);
+    const data = await this.itemData(dto, current);
+    if (current.batches > 0) {
+      if (data.category !== current.category) {
+        throw new DomainError(
+          'El artículo ya tiene compras: no se puede cambiar de rubro. Cree otro artículo',
+        );
+      }
+      if (data.unit !== current.unit) {
+        throw new DomainError(
+          'El artículo ya tiene compras: no se puede cambiar la unidad, cambiaría el sentido de las cantidades registradas',
+        );
+      }
+    }
+    await this.repository.updateItem(id, data, actor.id);
+    return this.getItem(actor, id);
+  }
+
+  async removeItem(actor: AuthenticatedUser, id: string): Promise<void> {
+    const current = await this.requireItem(id);
+    if (current.batches > 0) {
+      throw new DomainError(
+        'El artículo tiene compras registradas: desactívelo en lugar de eliminarlo',
+      );
+    }
+    await this.repository.removeItem(id, actor.id);
+  }
+
+  private async itemData(
+    dto: UpdateInventoryItemDto,
+    current: ItemRow | null,
+  ): Promise<ItemData> {
+    const category = dto.category ?? current?.category;
+    const unit = dto.unit ?? current?.unit;
+    const name = dto.name !== undefined ? clean(dto.name) : current?.name;
+    if (!category || !unit || !name) {
+      throw new DomainError('Indique rubro, nombre y unidad del artículo');
+    }
+    // Un alimento anterior al cambio, con compras en otra unidad, se conserva.
+    const legacy =
+      current !== null &&
+      current.batches > 0 &&
+      current.category === category &&
+      current.unit === unit;
+    if (!legacy) assertItemUnit(category, unit);
+    const veterinaryProductId =
+      dto.veterinaryProductId !== undefined
+        ? dto.veterinaryProductId
+        : (current?.veterinaryProduct?.id ?? null);
+    if (veterinaryProductId) {
+      if (category !== InventoryCategory.MEDICINE) {
+        throw new DomainError(
+          'Solo un medicamento se enlaza con el catálogo de productos veterinarios',
+        );
+      }
+      if (!(await this.repository.veterinaryProductName(veterinaryProductId))) {
+        throw new DomainError('El producto veterinario no existe');
+      }
+    }
+    return {
+      category,
+      unit,
+      name,
+      description:
+        dto.description !== undefined
+          ? clean(dto.description)
+          : (current?.description ?? null),
+      veterinaryProductId,
+      minStock:
+        dto.minStock !== undefined ? dto.minStock : (current?.minStock ?? null),
+      isActive: dto.isActive ?? current?.isActive ?? true,
+    };
+  }
+
+  private async requireItem(id: string): Promise<ItemRow> {
+    const row = await this.repository.findItem(todayInBolivia(), id);
+    if (!row) throw new NotFoundException('Artículo no encontrado');
+    return row;
+  }
+
+  // ── Compras (lotes) ─────────────────────────────────────────────────────
+
+  async createBatch(
+    actor: AuthenticatedUser,
+    itemId: string,
+    dto: CreateBatchDto,
+  ) {
+    const current = await this.requireItem(itemId);
+    if (!current.isActive) {
+      throw new DomainError(
+        'El artículo está desactivado: actívelo para registrar compras',
+      );
+    }
+    const data = await this.batchData(current, dto, null);
+    if (data.proofId) await this.assertProofUsable(actor, data.proofId, null);
+    await this.repository.createBatch(itemId, data, actor.id);
+    return this.getItem(actor, itemId);
+  }
+
+  async updateBatch(actor: AuthenticatedUser, id: string, dto: UpdateBatchDto) {
+    const existing = await this.requireBatch(id);
+    const current = await this.requireItem(existing.itemId);
+    const data = await this.batchData(current, dto, existing);
+    if (data.proofId && data.proofId !== existing.proofId) {
+      await this.assertProofUsable(actor, data.proofId, id);
+    }
+    const replacedProof =
+      existing.proofId && existing.proofId !== data.proofId
+        ? existing.proofId
+        : null;
+    let oldFile: string | null = null;
+    await this.repository.transaction(async (tx) => {
+      await this.repository.lockItem(tx, current.id);
+      const batch = (await this.repository.findBatch(id, tx))!;
+      const used = toMilli(batch.quantity) - toMilli(batch.remaining);
+      if (toMilli(data.quantity) < used) {
+        throw new DomainError(
+          `Del lote ya salieron ${fromMilli(used)} ${UNIT_LABEL[current.unit]} (descontando ajustes): la cantidad comprada no puede ser menor`,
+        );
+      }
+      const dates = await this.repository.batchMovementDates(tx, id);
+      if (dates.firstDate && data.receivedOn > dates.firstDate) {
+        throw new DomainError(
+          `El lote tiene movimientos desde el ${formatDate(dates.firstDate)}: la compra no puede ser posterior`,
+        );
+      }
+      if (
+        dates.lastConsumption &&
+        isExpiredOn(data.expiresOn, dates.lastConsumption)
+      ) {
+        throw new DomainError(
+          `Se usó del lote el ${formatDate(dates.lastConsumption)}: el vencimiento no puede ser anterior`,
+        );
+      }
+      if (
+        dates.firstExpired &&
+        !isExpiredOn(data.expiresOn, dates.firstExpired)
+      ) {
+        throw new DomainError(
+          `El lote se dio de baja por vencido el ${formatDate(dates.firstExpired)}: el vencimiento debe ser anterior a esa fecha`,
+        );
+      }
+      await this.repository.updateBatch(tx, id, data, actor.id);
+      if (replacedProof) {
+        oldFile = await this.repository.deleteProof(tx, replacedProof);
+      }
+    });
+    if (oldFile) await this.deleteFileQuietly(oldFile);
+    return this.getItem(actor, current.id);
+  }
+
+  async removeBatch(actor: AuthenticatedUser, id: string) {
+    const batch = await this.requireBatch(id);
+    let oldFile: string | null = null;
+    await this.repository.transaction(async (tx) => {
+      await this.repository.lockItem(tx, batch.itemId);
+      const fresh = (await this.repository.findBatch(id, tx))!;
+      if (fresh.movements > 0) {
+        throw new DomainError(
+          'El lote tiene consumos, ajustes o bajas: anúlelos antes de eliminar la compra',
+        );
+      }
+      await this.repository.removeBatch(tx, id);
+      if (fresh.proofId) {
+        oldFile = await this.repository.deleteProof(tx, fresh.proofId);
+      }
+    });
+    if (oldFile) await this.deleteFileQuietly(oldFile);
+    return this.getItem(actor, batch.itemId);
+  }
+
+  /**
+   * Datos de una compra. Se escribe la cantidad en la medida de compra y el
+   * monto total; se guarda lo que entra al stock (en la unidad del artículo:
+   * los alimentos, en kg) y el costo por unidad que resulta del total.
+   */
+  private async batchData(
+    current: ItemRow,
+    dto: UpdateBatchDto,
+    existing: BatchRow | null,
+  ): Promise<BatchData> {
+    const keep = <T>(value: T | undefined, fallback: T): T =>
+      value !== undefined ? value : fallback;
+
+    const receivedOn = keep(dto.receivedOn, existing?.receivedOn);
+    const purchaseQuantity = keep(
+      dto.purchaseQuantity,
+      existing?.purchaseQuantity,
+    );
+    const totalPrice = keep(dto.totalPrice, existing?.totalPrice);
+    if (
+      !receivedOn ||
+      purchaseQuantity === undefined ||
+      totalPrice === undefined
+    ) {
+      throw new DomainError(
+        'Indique fecha, cantidad y monto total de la compra',
+      );
+    }
+    const purchaseUnit =
+      dto.purchaseUnit ?? existing?.purchaseUnit ?? current.unit;
+    // Al cambiar la medida, los kg por envase se vuelven a indicar.
+    const kgPerUnit = keep(
+      dto.kgPerUnit,
+      purchaseUnit === existing?.purchaseUnit ? existing.kgPerUnit : null,
+    );
+    const currency = dto.currency ?? existing?.currency ?? Currency.BOB;
+    const expiresOn = keep(dto.expiresOn, existing?.expiresOn ?? null);
+
+    const stock = toStockQuantity(
+      current.unit,
+      purchaseUnit,
+      purchaseQuantity,
+      kgPerUnit,
+    );
+    assertBatchDates(current.category, receivedOn, expiresOn, todayInBolivia());
+
+    let exchangeRate: number | null = null;
+    let totalCost = totalPrice;
+    if (currency === Currency.USD) {
+      // Al corregir otra cosa se conserva el tipo de cambio que se usó.
+      const sameRate =
+        existing?.currency === Currency.USD &&
+        existing.receivedOn === receivedOn;
+      exchangeRate = sameRate
+        ? existing.exchangeRate!
+        : await this.exchangeRates.required(receivedOn);
+      totalCost = roundMoney(totalPrice * exchangeRate);
+    }
+
+    return {
+      receivedOn,
+      quantity: stock.quantity,
+      purchaseQuantity,
+      purchaseUnit,
+      kgPerUnit: stock.kgPerUnit,
+      currency,
+      exchangeRate,
+      totalPrice,
+      totalCost,
+      unitPrice: unitAmount(totalPrice, stock.quantity),
+      unitCost: unitAmount(totalCost, stock.quantity),
+      expiresOn,
+      batchNumber: clean(keep(dto.batchNumber, existing?.batchNumber ?? null)),
+      supplier: clean(keep(dto.supplier, existing?.supplier ?? null)),
+      documentNumber: clean(
+        keep(dto.documentNumber, existing?.documentNumber ?? null),
+      ),
+      notes: clean(keep(dto.notes, existing?.notes ?? null)),
+      proofId: keep(dto.proofId, existing?.proofId ?? null),
+    };
+  }
+
+  // ── Comprobantes de compra ──────────────────────────────────────────────
+
+  /** Sube el comprobante; después se indica su id al registrar la compra. */
+  async uploadProof(
+    actor: AuthenticatedUser,
+    upload: { content: Buffer; originalName: string },
+  ): Promise<ProofView & { id: string }> {
+    const type = detectDocumentFileType(upload.content);
+    if (!type) {
+      throw new BadRequestException(
+        'El comprobante debe ser un PDF o una imagen JPG, PNG o WEBP',
+      );
+    }
+    const id = new UUID().getValue();
+    const proof = {
+      id,
+      fileKey: `inventory/purchase-proofs/${id}.${type.extension}`,
+      fileName: sanitizeFileName(
+        upload.originalName,
+        `comprobante.${type.extension}`,
+      ),
+      mimeType: type.mimeType,
+      sizeBytes: upload.content.length,
+    };
+    await this.files.save(proof.fileKey, upload.content, proof.mimeType);
+    try {
+      await this.repository.createProof(proof, actor.id);
+    } catch (error) {
+      await this.deleteFileQuietly(proof.fileKey);
+      throw error;
+    }
+    // Limpieza: los comprobantes que nadie usó en un día.
+    for (const key of await this.repository.deleteUnusedProofs()) {
+      await this.deleteFileQuietly(key);
+    }
+    return {
+      id,
+      fileName: proof.fileName,
+      mimeType: proof.mimeType,
+      sizeBytes: proof.sizeBytes,
+    };
+  }
+
+  async proofFile(
+    batchId: string,
+  ): Promise<{ file: ProofView; content: Buffer }> {
+    const batch = await this.requireBatch(batchId);
+    const proof = batch.proofId
+      ? await this.repository.findProof(batch.proofId)
+      : null;
+    if (!proof) throw new NotFoundException('La compra no tiene comprobante');
+    const content = await this.files.read(proof.fileKey);
+    if (!content) {
+      throw new NotFoundException('No se encontró el archivo del comprobante');
+    }
+    return { file: proof, content };
+  }
+
+  /** Un comprobante sin usar, subido por el mismo usuario. */
+  private async assertProofUsable(
+    actor: AuthenticatedUser,
+    proofId: string,
+    batchId: string | null,
+  ): Promise<void> {
+    const proof = await this.repository.findProof(proofId);
+    if (!proof) throw new NotFoundException('Comprobante no encontrado');
+    if (proof.batchId && proof.batchId !== batchId) {
+      throw new DomainError('El comprobante ya está en otra compra');
+    }
+    if (proof.createdBy !== actor.id) {
+      throw new DomainError('Suba el comprobante usted mismo');
+    }
+  }
+
+  private async deleteFileQuietly(key: string): Promise<void> {
+    try {
+      await this.files.delete(key);
+    } catch (error) {
+      this.logger.warn(`No se pudo borrar ${key}: ${String(error)}`);
+    }
+  }
+
+  private async requireBatch(id: string): Promise<BatchRow> {
+    const batch = await this.repository.findBatch(id);
+    if (!batch) throw new NotFoundException('Compra (lote) no encontrada');
+    return batch;
+  }
+
+  // ── Movimientos ─────────────────────────────────────────────────────────
+
+  async createMovement(
+    actor: AuthenticatedUser,
+    itemId: string,
+    dto: CreateMovementDto,
+  ) {
+    this.assertCanMove(actor, dto.type);
+    const current = await this.requireItem(itemId);
+    const { type, quantity, date } = dto;
+    assertMovementAllowed(current.category, type);
+    assertQuantity(quantity, current.unit);
+    if (date > todayInBolivia()) {
+      throw new DomainError('La fecha no puede ser futura');
+    }
+    const reason = clean(dto.reason);
+    if (type !== MovementType.CONSUMPTION && !reason) {
+      throw new DomainError('Indique el motivo del ajuste o la baja');
+    }
+    const isConsumption = type === MovementType.CONSUMPTION;
+    if (!isConsumption && (dto.locationId || dto.groupId)) {
+      throw new DomainError(
+        'La ubicación y el lote de manejo son solo para consumos',
+      );
+    }
+    if (
+      dto.locationId &&
+      !(await this.repository.placeExists('locations', dto.locationId))
+    ) {
+      throw new DomainError('La ubicación no existe');
+    }
+    if (
+      dto.groupId &&
+      !(await this.repository.placeExists('animal_groups', dto.groupId))
+    ) {
+      throw new DomainError('El lote de manejo no existe');
+    }
+    if (
+      !dto.batchId &&
+      (type === MovementType.ADJUSTMENT_IN || type === MovementType.EXPIRED)
+    ) {
+      throw new DomainError(
+        type === MovementType.EXPIRED
+          ? 'Elija el lote vencido'
+          : 'Elija el lote al que corresponde el ajuste: de él toma el costo',
+      );
+    }
+
+    await this.repository.transaction(async (tx) => {
+      await this.repository.lockItem(tx, itemId);
+      const batches = await this.repository.findBatches(itemId, tx);
+      let allocations: { batchId: string; quantity: number }[];
+      if (dto.batchId) {
+        const batch = batches.find((b) => b.id === dto.batchId);
+        if (!batch) throw new DomainError('El lote no es de este artículo');
+        assertBatchMovement(batch, type, quantity, date, current.unit);
+        allocations = [{ batchId: batch.id, quantity }];
+      } else {
+        allocations = allocateFefo(batches, quantity, date, type, current.unit);
+      }
+      const operationId = new UUID().getValue();
+      const rows: MovementData[] = allocations.map((a) => ({
+        operationId,
+        itemId,
+        batchId: a.batchId,
+        type,
+        quantity: a.quantity,
+        date,
+        reason,
+        notes: clean(dto.notes),
+        locationId: isConsumption ? (dto.locationId ?? null) : null,
+        groupId: isConsumption ? (dto.groupId ?? null) : null,
+      }));
+      await this.repository.insertMovements(tx, rows, actor.id);
+    });
+    return this.getItem(actor, itemId);
+  }
+
+  /** Anula un movimiento; si se repartió entre lotes, la operación completa. */
+  async removeMovement(actor: AuthenticatedUser, id: string) {
+    const itemId = await this.repository.transaction(async (tx) => {
+      const rows = await this.repository.findOperation(tx, id);
+      if (rows.length === 0)
+        throw new NotFoundException('Movimiento no encontrado');
+      const { itemId } = rows[0];
+      this.assertCanMove(actor, rows[0].type);
+      await this.repository.lockItem(tx, itemId);
+      for (const row of rows.filter((r) => INCOMING.has(r.type))) {
+        const batch = (await this.repository.findBatch(row.batchId, tx))!;
+        if (toMilli(batch.remaining) < toMilli(row.quantity)) {
+          throw new DomainError(
+            `Del ajuste ya se usó parte (el lote tiene ${batch.remaining}): anule antes las salidas posteriores`,
+          );
+        }
+      }
+      await this.repository.removeOperation(tx, id);
+      return itemId;
+    });
+    return this.getItem(actor, itemId);
+  }
+
+  async listMovements(
+    actor: AuthenticatedUser,
+    query: ListMovementsQueryDto,
+  ): Promise<
+    Paginated<MovementRow & { direction: 'IN' | 'OUT'; totalCost: number }>
+  > {
+    const page = await this.repository.findMovements(query, query);
+    return this.present(actor, {
+      ...page,
+      items: page.items.map((m) => ({
+        ...m,
+        direction: m.type === PURCHASE || INCOMING.has(m.type) ? 'IN' : 'OUT',
+        // Una compra vale su total exacto; una salida, lo que costó su lote.
+        totalCost: m.totalCost ?? valueOf(m.quantity, m.unitCost),
+      })),
+    });
+  }
+
+  // ── Resumen y costos ────────────────────────────────────────────────────
+
+  /** Stock valorizado por rubro y los avisos: bajo el mínimo, por vencer, vencido. */
+  async summary(actor: AuthenticatedUser) {
+    const today = todayInBolivia();
+    const [items, batches] = await Promise.all([
+      this.repository.findAllItems(today),
+      this.repository.findExpiringBatches(today),
+    ]);
+    const byCategory = Object.values(InventoryCategory).map((category) => {
+      const own = items.filter((i) => i.category === category);
+      return {
+        category,
+        items: own.filter((i) => i.isActive).length,
+        stockValue: roundMoney(own.reduce((s, i) => s + i.stockValue, 0)),
+        lowStock: own.filter((i) => i.isActive && i.lowStock).length,
+        expiring: own.reduce((s, i) => s + i.expiringBatches, 0),
+        expired: own.reduce((s, i) => s + i.expiredBatches, 0),
+      };
+    });
+    return this.present(actor, {
+      date: today,
+      expiringDays: EXPIRING_DAYS,
+      stockValue: roundMoney(byCategory.reduce((s, c) => s + c.stockValue, 0)),
+      byCategory,
+      lowStock: items
+        .filter((i) => i.isActive && i.lowStock)
+        .map((i) => ({
+          itemId: i.id,
+          name: i.name,
+          category: i.category,
+          unit: i.unit,
+          stock: i.stock,
+          minStock: i.minStock,
+        })),
+      expiring: batches
+        .filter((b) => !isExpiredOn(b.expiresOn, today))
+        .map((b) => ({ ...b, daysLeft: daysBetween(today, b.expiresOn) })),
+      expired: batches.filter((b) => isExpiredOn(b.expiresOn, today)),
+    });
+  }
+
+  /** Lo comprado, consumido y perdido en un período, en Bs. */
+  async costs(query: InventoryCostsQueryDto) {
+    if (query.from > query.to) {
+      throw new DomainError('La fecha inicial debe ser anterior a la final');
+    }
+    const rows = await this.repository.findCostRows(
+      query.from,
+      query.to,
+      query.category,
+    );
+
+    const totals = emptyTotals();
+    const byCategory = new Map<InventoryCategory, CostTotals>();
+    const byMonth = new Map<string, CostTotals>();
+    const byItem = new Map<
+      string,
+      CostTotals & {
+        itemId: string;
+        name: string;
+        category: InventoryCategory;
+        unit: string;
+        purchasedQuantity: number;
+        consumedQuantity: number;
+        lostQuantity: number;
+      }
+    >();
+    const byLocation = new Map<
+      string,
+      { id: string | null; name: string; consumption: number }
+    >();
+    const byGroup = new Map<
+      string,
+      { id: string | null; name: string; consumption: number }
+    >();
+
+    for (const row of rows) {
+      addCost(totals, row);
+      if (!byCategory.has(row.category))
+        byCategory.set(row.category, emptyTotals());
+      addCost(byCategory.get(row.category)!, row);
+      if (!byMonth.has(row.month)) byMonth.set(row.month, emptyTotals());
+      addCost(byMonth.get(row.month)!, row);
+
+      let entry = byItem.get(row.itemId);
+      if (!entry) {
+        entry = {
+          itemId: row.itemId,
+          name: row.name,
+          category: row.category,
+          unit: row.unit,
+          purchasedQuantity: 0,
+          consumedQuantity: 0,
+          lostQuantity: 0,
+          ...emptyTotals(),
+        };
+        byItem.set(row.itemId, entry);
+      }
+      addCost(entry, row);
+      if (row.type === PURCHASE) entry.purchasedQuantity += row.quantity;
+      else if (row.type === MovementType.CONSUMPTION)
+        entry.consumedQuantity += row.quantity;
+      else if (row.type !== MovementType.ADJUSTMENT_IN)
+        entry.lostQuantity += row.quantity;
+
+      if (row.type === MovementType.CONSUMPTION) {
+        const lk = row.locationId ?? '';
+        const loc = byLocation.get(lk) ?? {
+          id: row.locationId,
+          name: row.locationName ?? 'Sin ubicación',
+          consumption: 0,
+        };
+        loc.consumption += row.cost;
+        byLocation.set(lk, loc);
+        const gk = row.groupId ?? '';
+        const grp = byGroup.get(gk) ?? {
+          id: row.groupId,
+          name: row.groupName ?? 'Sin lote de manejo',
+          consumption: 0,
+        };
+        grp.consumption += row.cost;
+        byGroup.set(gk, grp);
+      }
+    }
+
+    const round3 = (n: number) => fromMilli(toMilli(n));
+    return {
+      from: query.from,
+      to: query.to,
+      category: query.category ?? null,
+      totals: rounded(totals),
+      byCategory: Object.values(InventoryCategory)
+        .filter((c) => !query.category || c === query.category)
+        .map((category) => ({
+          category,
+          label: CATEGORY_LABEL[category],
+          ...rounded(byCategory.get(category) ?? emptyTotals()),
+        })),
+      byMonth: [...byMonth.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([month, t]) => ({ month, ...rounded(t) })),
+      byItem: [...byItem.values()]
+        .map((e) => ({
+          ...e,
+          ...rounded(e),
+          purchasedQuantity: round3(e.purchasedQuantity),
+          consumedQuantity: round3(e.consumedQuantity),
+          lostQuantity: round3(e.lostQuantity),
+        }))
+        .sort(
+          (a, b) =>
+            b.consumption + b.losses - (a.consumption + a.losses) ||
+            a.name.localeCompare(b.name),
+        ),
+      byLocation: [...byLocation.values()]
+        .map((l) => ({ ...l, consumption: roundMoney(l.consumption) }))
+        .sort((a, b) => b.consumption - a.consumption),
+      byGroup: [...byGroup.values()]
+        .map((g) => ({ ...g, consumption: roundMoney(g.consumption) }))
+        .sort((a, b) => b.consumption - a.consumption),
+    };
+  }
+}

@@ -1,0 +1,756 @@
+import { Injectable } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import { UUID } from '@shared/domain/value-objects/uuid.vo';
+import { Paginated, PaginationParams } from '@shared/domain/paginated';
+import { Currency } from '@modules/exchange-rates/domain/currency';
+import {
+  EXPIRING_DAYS,
+  InventoryCategory,
+  InventoryUnit,
+  MovementType,
+  type PurchaseUnit,
+} from '../domain/inventory.enums';
+import type { BatchStock } from '../domain/inventory-rules';
+
+/** Lo que necesitamos de una conexión o de una transacción. */
+export interface Runner {
+  query<T = unknown>(sql: string, params?: unknown[]): Promise<T>;
+}
+
+const ACTOR = (
+  alias: string,
+) => `CASE WHEN ${alias}.id IS NOT NULL THEN json_build_object('id', ${alias}.id,
+  'name', concat_ws(' ', ${alias}.first_name, ${alias}.paternal_last_name)) END`;
+
+/** Saldo de cada lote: lo comprado más los ajustes a favor menos las salidas. */
+const BATCH_STOCK = `
+  SELECT b.*, b.quantity + COALESCE((
+           SELECT SUM(CASE WHEN m.type = 'ADJUSTMENT_IN' THEN m.quantity ELSE -m.quantity END)
+             FROM inventory_movements m WHERE m.batch_id = b.id), 0) AS remaining
+    FROM inventory_batches b`;
+
+/** Stock, valor y vencimientos de cada artículo. $1 = hoy. */
+const ITEM_STOCK = `
+  WITH bs AS (${BATCH_STOCK}),
+  agg AS (
+    SELECT item_id,
+           SUM(remaining) AS stock,
+           SUM(ROUND(remaining * unit_cost, 2)) AS value,
+           MIN(expires_on) FILTER (WHERE remaining > 0 AND expires_on >= $1::date) AS next_expiry,
+           COUNT(*) FILTER (WHERE remaining > 0 AND expires_on BETWEEN $1::date AND $1::date + ${EXPIRING_DAYS}) AS expiring,
+           COUNT(*) FILTER (WHERE remaining > 0 AND expires_on < $1::date) AS expired,
+           COALESCE(SUM(remaining) FILTER (WHERE expires_on < $1::date), 0) AS expired_qty,
+           MAX(received_on) AS last_purchase,
+           COUNT(*) AS batches
+      FROM bs GROUP BY item_id)
+  SELECT i.id, i.category, i.name, i.unit, i.description,
+         i.min_stock::float8 AS "minStock", i.is_active AS "isActive",
+         CASE WHEN p.id IS NOT NULL THEN json_build_object('id', p.id, 'name', p.name) END AS "veterinaryProduct",
+         COALESCE(a.stock, 0)::float8 AS stock,
+         COALESCE(a.value, 0)::float8 AS "stockValue",
+         a.next_expiry::text AS "nextExpiry",
+         COALESCE(a.expiring, 0)::int AS "expiringBatches",
+         COALESCE(a.expired, 0)::int AS "expiredBatches",
+         COALESCE(a.expired_qty, 0)::float8 AS "expiredQuantity",
+         a.last_purchase::text AS "lastPurchase",
+         COALESCE(a.batches, 0)::int AS batches,
+         (i.min_stock IS NOT NULL AND COALESCE(a.stock, 0) <= i.min_stock) AS "lowStock",
+         i.created_at AS "createdAt", i.updated_at AS "updatedAt"
+    FROM inventory_items i
+    LEFT JOIN agg a ON a.item_id = i.id
+    LEFT JOIN veterinary_products p ON p.id = i.veterinary_product_id`;
+
+export interface ItemRow {
+  id: string;
+  category: InventoryCategory;
+  name: string;
+  unit: InventoryUnit;
+  description: string | null;
+  minStock: number | null;
+  isActive: boolean;
+  veterinaryProduct: { id: string; name: string } | null;
+  stock: number;
+  stockValue: number;
+  nextExpiry: string | null;
+  expiringBatches: number;
+  expiredBatches: number;
+  expiredQuantity: number;
+  lastPurchase: string | null;
+  batches: number;
+  lowStock: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ProofView {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface ProofRow extends ProofView {
+  id: string;
+  fileKey: string;
+  createdBy: string | null;
+  /** Compra que lo usa, si ya se usó. */
+  batchId: string | null;
+}
+
+export interface BatchRow extends BatchStock {
+  itemId: string;
+  /** Lo que entró al stock, en la unidad del artículo. */
+  quantity: number;
+  /** Lo que se escribió al comprar: cantidad y medida. */
+  purchaseQuantity: number;
+  purchaseUnit: PurchaseUnit;
+  kgPerUnit: number | null;
+  currency: Currency;
+  exchangeRate: number | null;
+  /** Monto total pagado, en la moneda de la compra. */
+  totalPrice: number;
+  /** Total en Bs. */
+  totalCost: number;
+  unitPrice: number;
+  unitCost: number;
+  proofId: string | null;
+  proof: ProofView | null;
+  supplier: string | null;
+  documentNumber: string | null;
+  notes: string | null;
+  movements: number;
+  createdAt: Date;
+  createdBy: { id: string; name: string } | null;
+}
+
+const BATCH_SELECT = `
+  SELECT b.id, b.item_id AS "itemId", b.received_on::text AS "receivedOn",
+         b.batch_number AS "batchNumber", b.expires_on::text AS "expiresOn",
+         b.quantity::float8 AS quantity, b.remaining::float8 AS remaining,
+         b.purchase_quantity::float8 AS "purchaseQuantity", b.purchase_unit AS "purchaseUnit",
+         b.kg_per_unit::float8 AS "kgPerUnit",
+         b.currency, b.exchange_rate::float8 AS "exchangeRate",
+         b.total_price::float8 AS "totalPrice", b.total_cost::float8 AS "totalCost",
+         b.unit_price::float8 AS "unitPrice", b.unit_cost::float8 AS "unitCost",
+         b.proof_id AS "proofId",
+         CASE WHEN pp.id IS NOT NULL THEN json_build_object('fileName', pp.file_name,
+           'mimeType', pp.mime_type, 'sizeBytes', pp.size_bytes) END AS proof,
+         b.supplier, b.document_number AS "documentNumber", b.notes,
+         (SELECT COUNT(*) FROM inventory_movements m WHERE m.batch_id = b.id)::int AS movements,
+         b.created_at AS "createdAt", ${ACTOR('u')} AS "createdBy"
+    FROM (${BATCH_STOCK}) b
+    LEFT JOIN inventory_purchase_proofs pp ON pp.id = b.proof_id
+    LEFT JOIN users u ON u.id = b.created_by`;
+
+export interface ItemFilters {
+  category?: InventoryCategory;
+  search?: string;
+  status?: 'ACTIVE' | 'INACTIVE' | 'ALL';
+  alert?: 'LOW_STOCK' | 'EXPIRING' | 'EXPIRED';
+}
+
+export interface ItemData {
+  category: InventoryCategory;
+  name: string;
+  unit: InventoryUnit;
+  description: string | null;
+  veterinaryProductId: string | null;
+  minStock: number | null;
+  isActive: boolean;
+}
+
+export interface BatchData {
+  receivedOn: string;
+  batchNumber: string | null;
+  expiresOn: string | null;
+  quantity: number;
+  purchaseQuantity: number;
+  purchaseUnit: PurchaseUnit;
+  kgPerUnit: number | null;
+  currency: Currency;
+  exchangeRate: number | null;
+  totalPrice: number;
+  totalCost: number;
+  unitPrice: number;
+  unitCost: number;
+  supplier: string | null;
+  documentNumber: string | null;
+  notes: string | null;
+  proofId: string | null;
+}
+
+export interface MovementData {
+  operationId: string;
+  itemId: string;
+  batchId: string;
+  type: MovementType;
+  quantity: number;
+  date: string;
+  reason: string | null;
+  notes: string | null;
+  locationId: string | null;
+  groupId: string | null;
+}
+
+export interface MovementRow {
+  id: string;
+  operationId: string | null;
+  type: MovementType | 'PURCHASE';
+  date: string;
+  item: {
+    id: string;
+    name: string;
+    category: InventoryCategory;
+    unit: InventoryUnit;
+  };
+  batch: { id: string; batchNumber: string | null; expiresOn: string | null };
+  quantity: number;
+  unitCost: number;
+  reason: string | null;
+  notes: string | null;
+  location: { id: string; name: string } | null;
+  group: { id: string; name: string } | null;
+  supplier: string | null;
+  documentNumber: string | null;
+  currency: Currency | null;
+  unitPrice: number | null;
+  exchangeRate: number | null;
+  purchaseQuantity: number | null;
+  purchaseUnit: PurchaseUnit | null;
+  kgPerUnit: number | null;
+  totalPrice: number | null;
+  totalCost: number | null;
+  hasProof: boolean;
+  createdAt: Date;
+  createdBy: { id: string; name: string } | null;
+}
+
+export interface MovementFilters {
+  itemId?: string;
+  category?: InventoryCategory;
+  type?: string;
+  from?: string;
+  to?: string;
+}
+
+/** Fila del reporte de costos: una por artículo, mes, tipo y destino. */
+export interface CostRow {
+  itemId: string;
+  name: string;
+  category: InventoryCategory;
+  unit: InventoryUnit;
+  month: string;
+  type: MovementType | 'PURCHASE';
+  locationId: string | null;
+  locationName: string | null;
+  groupId: string | null;
+  groupName: string | null;
+  quantity: number;
+  cost: number;
+}
+
+export interface ExpiringBatchRow {
+  batchId: string;
+  itemId: string;
+  name: string;
+  category: InventoryCategory;
+  unit: InventoryUnit;
+  batchNumber: string | null;
+  expiresOn: string;
+  remaining: number;
+  value: number;
+}
+
+/** Arma un WHERE con parámetros numerados a partir de `first`. */
+class Where {
+  readonly parts: string[] = [];
+  readonly params: unknown[] = [];
+  constructor(private readonly first: number) {}
+  add(sql: (p: string) => string, value: unknown): void {
+    this.params.push(value);
+    this.parts.push(sql(`$${this.first + this.params.length - 1}`));
+  }
+  raw(sql: string): void {
+    this.parts.push(sql);
+  }
+  toString(): string {
+    return this.parts.length ? `WHERE ${this.parts.join(' AND ')}` : '';
+  }
+}
+
+@Injectable()
+export class InventoryRepository {
+  constructor(@InjectDataSource() private readonly db: DataSource) {}
+
+  transaction<T>(fn: (tx: Runner) => Promise<T>): Promise<T> {
+    return this.db.transaction((manager) => fn(manager));
+  }
+
+  // ── Artículos ───────────────────────────────────────────────────────────
+
+  async findItems(
+    today: string,
+    filters: ItemFilters,
+    { page, limit }: PaginationParams,
+  ): Promise<Paginated<ItemRow>> {
+    const where = new Where(2);
+    where.raw('x."deletedAt" IS NULL');
+    if (filters.category)
+      where.add((p) => `x.category = ${p}`, filters.category);
+    if (filters.search?.trim()) {
+      where.add(
+        (p) => `(x.name ILIKE ${p} OR x.description ILIKE ${p})`,
+        `%${filters.search.trim().replace(/[\\%_]/g, '\\$&')}%`,
+      );
+    }
+    const status = filters.status ?? 'ACTIVE';
+    if (status !== 'ALL') where.raw(`x."isActive" = ${status === 'ACTIVE'}`);
+    if (filters.alert === 'LOW_STOCK') where.raw('x."lowStock"');
+    if (filters.alert === 'EXPIRING') where.raw('x."expiringBatches" > 0');
+    if (filters.alert === 'EXPIRED') where.raw('x."expiredBatches" > 0');
+
+    const base = `SELECT * FROM (${ITEM_STOCK.replace(
+      'i.created_at AS "createdAt"',
+      'i.deleted_at AS "deletedAt", i.created_at AS "createdAt"',
+    )}) x ${where.toString()}`;
+    const params = [today, ...where.params];
+    const [{ total }] = await this.db.query<{ total: number }[]>(
+      `SELECT COUNT(*)::int AS total FROM (${base}) c`,
+      params,
+    );
+    const items = await this.db.query<(ItemRow & { deletedAt?: Date })[]>(
+      `${base} ORDER BY x.category, lower(x.name) LIMIT ${limit} OFFSET ${(page - 1) * limit}`,
+      params,
+    );
+    items.forEach((row) => delete row.deletedAt);
+    return { items, total, page, limit };
+  }
+
+  async findItem(today: string, id: string): Promise<ItemRow | null> {
+    const rows = await this.db.query<ItemRow[]>(
+      `${ITEM_STOCK} WHERE i.id = $2 AND i.deleted_at IS NULL`,
+      [today, id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /** Todos los artículos activos o con saldo (para el resumen). */
+  async findAllItems(today: string): Promise<ItemRow[]> {
+    return this.db.query<ItemRow[]>(
+      `SELECT * FROM (${ITEM_STOCK} WHERE i.deleted_at IS NULL) x
+        WHERE x."isActive" OR x.stock > 0
+        ORDER BY x.category, lower(x.name)`,
+      [today],
+    );
+  }
+
+  async createItem(data: ItemData, actorId: string): Promise<string> {
+    const id = new UUID().getValue();
+    await this.db.query(
+      `INSERT INTO inventory_items (id, category, name, unit, description, veterinary_product_id,
+                                    min_stock, is_active, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
+      [
+        id,
+        data.category,
+        data.name,
+        data.unit,
+        data.description,
+        data.veterinaryProductId,
+        data.minStock,
+        data.isActive,
+        actorId,
+      ],
+    );
+    return id;
+  }
+
+  async updateItem(id: string, data: ItemData, actorId: string): Promise<void> {
+    await this.db.query(
+      `UPDATE inventory_items
+          SET category = $2, name = $3, unit = $4, description = $5, veterinary_product_id = $6,
+              min_stock = $7, is_active = $8, updated_by = $9, updated_at = now()
+        WHERE id = $1`,
+      [
+        id,
+        data.category,
+        data.name,
+        data.unit,
+        data.description,
+        data.veterinaryProductId,
+        data.minStock,
+        data.isActive,
+        actorId,
+      ],
+    );
+  }
+
+  async removeItem(id: string, actorId: string): Promise<void> {
+    await this.db.query(
+      `UPDATE inventory_items SET deleted_at = now(), updated_at = now(), updated_by = $2 WHERE id = $1`,
+      [id, actorId],
+    );
+  }
+
+  async veterinaryProductName(id: string): Promise<string | null> {
+    const rows = await this.db.query<{ name: string }[]>(
+      `SELECT name FROM veterinary_products WHERE id = $1 AND deleted_at IS NULL`,
+      [id],
+    );
+    return rows[0]?.name ?? null;
+  }
+
+  async placeExists(
+    table: 'locations' | 'animal_groups',
+    id: string,
+  ): Promise<boolean> {
+    const rows = await this.db.query<unknown[]>(
+      `SELECT 1 FROM ${table} WHERE id = $1 AND deleted_at IS NULL`,
+      [id],
+    );
+    return rows.length > 0;
+  }
+
+  // ── Lotes (compras) ─────────────────────────────────────────────────────
+
+  findBatches(itemId: string, q: Runner = this.db): Promise<BatchRow[]> {
+    return q.query<BatchRow[]>(
+      `${BATCH_SELECT} WHERE b.item_id = $1 ORDER BY b.received_on DESC, b.created_at DESC`,
+      [itemId],
+    );
+  }
+
+  async findBatch(id: string, q: Runner = this.db): Promise<BatchRow | null> {
+    const rows = await q.query<BatchRow[]>(`${BATCH_SELECT} WHERE b.id = $1`, [
+      id,
+    ]);
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Bloquea los lotes del artículo hasta el fin de la transacción: dos salidas
+   * a la vez no pueden gastar el mismo saldo.
+   */
+  async lockItem(tx: Runner, itemId: string): Promise<void> {
+    await tx.query(`SELECT id FROM inventory_items WHERE id = $1 FOR UPDATE`, [
+      itemId,
+    ]);
+    await tx.query(
+      `SELECT id FROM inventory_batches WHERE item_id = $1 FOR UPDATE`,
+      [itemId],
+    );
+  }
+
+  async createBatch(
+    itemId: string,
+    data: BatchData,
+    actorId: string,
+  ): Promise<string> {
+    const id = new UUID().getValue();
+    await this.db.query(
+      `INSERT INTO inventory_batches (id, item_id, received_on, batch_number, expires_on, quantity,
+                                      currency, exchange_rate, unit_price, unit_cost, supplier,
+                                      document_number, notes, purchase_quantity, purchase_unit,
+                                      kg_per_unit, total_price, total_cost, proof_id,
+                                      created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+               $18, $19, $20, $20)`,
+      [id, itemId, ...this.batchValues(data), actorId],
+    );
+    return id;
+  }
+
+  async updateBatch(
+    tx: Runner,
+    id: string,
+    data: BatchData,
+    actorId: string,
+  ): Promise<void> {
+    await tx.query(
+      `UPDATE inventory_batches
+          SET received_on = $2, batch_number = $3, expires_on = $4, quantity = $5, currency = $6,
+              exchange_rate = $7, unit_price = $8, unit_cost = $9, supplier = $10,
+              document_number = $11, notes = $12, purchase_quantity = $13, purchase_unit = $14,
+              kg_per_unit = $15, total_price = $16, total_cost = $17, proof_id = $18,
+              updated_by = $19, updated_at = now()
+        WHERE id = $1`,
+      [id, ...this.batchValues(data), actorId],
+    );
+  }
+
+  private batchValues(d: BatchData): unknown[] {
+    return [
+      d.receivedOn,
+      d.batchNumber,
+      d.expiresOn,
+      d.quantity,
+      d.currency,
+      d.exchangeRate,
+      d.unitPrice,
+      d.unitCost,
+      d.supplier,
+      d.documentNumber,
+      d.notes,
+      d.purchaseQuantity,
+      d.purchaseUnit,
+      d.kgPerUnit,
+      d.totalPrice,
+      d.totalCost,
+      d.proofId,
+    ];
+  }
+
+  // ── Comprobantes de compra ──────────────────────────────────────────────
+
+  async createProof(
+    data: Omit<ProofRow, 'createdBy' | 'batchId'>,
+    actorId: string,
+  ): Promise<void> {
+    await this.db.query(
+      `INSERT INTO inventory_purchase_proofs (id, file_key, file_name, mime_type, size_bytes, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        data.id,
+        data.fileKey,
+        data.fileName,
+        data.mimeType,
+        data.sizeBytes,
+        actorId,
+      ],
+    );
+  }
+
+  async findProof(id: string, q: Runner = this.db): Promise<ProofRow | null> {
+    const rows = await q.query<ProofRow[]>(
+      `SELECT pp.id, pp.file_key AS "fileKey", pp.file_name AS "fileName",
+              pp.mime_type AS "mimeType", pp.size_bytes AS "sizeBytes",
+              pp.created_by AS "createdBy", b.id AS "batchId"
+         FROM inventory_purchase_proofs pp
+         LEFT JOIN inventory_batches b ON b.proof_id = pp.id
+        WHERE pp.id = $1`,
+      [id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /** Borra un comprobante ya desligado de su compra; devuelve su archivo. */
+  async deleteProof(tx: Runner, id: string): Promise<string | null> {
+    const rows = await tx.query<{ file_key: string }[]>(
+      `WITH gone AS (DELETE FROM inventory_purchase_proofs WHERE id = $1 RETURNING file_key)
+       SELECT file_key FROM gone`,
+      [id],
+    );
+    return rows[0]?.file_key ?? null;
+  }
+
+  /** Borra los comprobantes subidos hace más de un día que no se usaron. */
+  async deleteUnusedProofs(): Promise<string[]> {
+    const rows = await this.db.query<{ file_key: string }[]>(
+      `WITH gone AS (
+         DELETE FROM inventory_purchase_proofs pp
+          WHERE pp.created_at < now() - interval '1 day'
+            AND NOT EXISTS (SELECT 1 FROM inventory_batches b WHERE b.proof_id = pp.id)
+          RETURNING file_key)
+       SELECT file_key FROM gone`,
+    );
+    return rows.map((r) => r.file_key);
+  }
+
+  async removeBatch(tx: Runner, id: string): Promise<void> {
+    await tx.query(`DELETE FROM inventory_batches WHERE id = $1`, [id]);
+  }
+
+  /** Fechas extremas de los movimientos de un lote, para validar sus cambios. */
+  async batchMovementDates(
+    tx: Runner,
+    batchId: string,
+  ): Promise<{
+    firstDate: string | null;
+    lastConsumption: string | null;
+    firstExpired: string | null;
+  }> {
+    const [row] = await tx.query<
+      {
+        firstDate: string | null;
+        lastConsumption: string | null;
+        firstExpired: string | null;
+      }[]
+    >(
+      `SELECT MIN(date)::text AS "firstDate",
+              MAX(date) FILTER (WHERE type = 'CONSUMPTION')::text AS "lastConsumption",
+              MIN(date) FILTER (WHERE type = 'EXPIRED')::text AS "firstExpired"
+         FROM inventory_movements WHERE batch_id = $1`,
+      [batchId],
+    );
+    return row;
+  }
+
+  // ── Movimientos ─────────────────────────────────────────────────────────
+
+  async insertMovements(
+    tx: Runner,
+    rows: MovementData[],
+    actorId: string,
+  ): Promise<void> {
+    for (const m of rows) {
+      await tx.query(
+        `INSERT INTO inventory_movements (id, operation_id, item_id, batch_id, type, quantity, date,
+                                          reason, notes, location_id, group_id, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)`,
+        [
+          new UUID().getValue(),
+          m.operationId,
+          m.itemId,
+          m.batchId,
+          m.type,
+          m.quantity,
+          m.date,
+          m.reason,
+          m.notes,
+          m.locationId,
+          m.groupId,
+          actorId,
+        ],
+      );
+    }
+  }
+
+  /** Las filas de la operación a la que pertenece el movimiento. */
+  async findOperation(
+    tx: Runner,
+    movementId: string,
+  ): Promise<
+    {
+      id: string;
+      itemId: string;
+      batchId: string;
+      type: MovementType;
+      quantity: number;
+    }[]
+  > {
+    return tx.query(
+      `SELECT m.id, m.item_id AS "itemId", m.batch_id AS "batchId", m.type, m.quantity::float8 AS quantity
+         FROM inventory_movements m
+        WHERE m.operation_id = (SELECT operation_id FROM inventory_movements WHERE id = $1)`,
+      [movementId],
+    );
+  }
+
+  async removeOperation(tx: Runner, movementId: string): Promise<void> {
+    await tx.query(
+      `DELETE FROM inventory_movements
+        WHERE operation_id = (SELECT operation_id FROM inventory_movements WHERE id = $1)`,
+      [movementId],
+    );
+  }
+
+  async findMovements(
+    filters: MovementFilters,
+    { page, limit }: PaginationParams,
+  ): Promise<Paginated<MovementRow>> {
+    const where = new Where(1);
+    where.raw('i.deleted_at IS NULL');
+    if (filters.itemId) where.add((p) => `x.item_id = ${p}`, filters.itemId);
+    if (filters.category)
+      where.add((p) => `i.category = ${p}`, filters.category);
+    if (filters.type) where.add((p) => `x.type = ${p}`, filters.type);
+    if (filters.from) where.add((p) => `x.date >= ${p}::date`, filters.from);
+    if (filters.to) where.add((p) => `x.date <= ${p}::date`, filters.to);
+
+    const from = `
+      FROM (
+        SELECT b.id, NULL::uuid AS operation_id, 'PURCHASE' AS type, b.received_on AS date,
+               b.item_id, b.id AS batch_id, b.quantity, NULL::varchar AS reason, b.notes,
+               NULL::uuid AS location_id, NULL::uuid AS group_id, b.supplier, b.document_number,
+               b.currency, b.unit_price, b.exchange_rate, b.purchase_quantity, b.purchase_unit,
+               b.kg_per_unit, b.total_price, b.total_cost, b.proof_id IS NOT NULL AS has_proof,
+               b.created_at, b.created_by
+          FROM inventory_batches b
+        UNION ALL
+        SELECT m.id, m.operation_id, m.type, m.date, m.item_id, m.batch_id, m.quantity, m.reason,
+               m.notes, m.location_id, m.group_id, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+               NULL, NULL, NULL, false, m.created_at, m.created_by
+          FROM inventory_movements m
+      ) x
+      JOIN inventory_items i ON i.id = x.item_id
+      JOIN inventory_batches b ON b.id = x.batch_id
+      LEFT JOIN locations l ON l.id = x.location_id
+      LEFT JOIN animal_groups g ON g.id = x.group_id
+      LEFT JOIN users u ON u.id = x.created_by
+      ${where.toString()}`;
+
+    const [{ total }] = await this.db.query<{ total: number }[]>(
+      `SELECT COUNT(*)::int AS total ${from}`,
+      where.params,
+    );
+    const items = await this.db.query<MovementRow[]>(
+      `SELECT x.id, x.operation_id AS "operationId", x.type, x.date::text AS date,
+              json_build_object('id', i.id, 'name', i.name, 'category', i.category, 'unit', i.unit) AS item,
+              json_build_object('id', b.id, 'batchNumber', b.batch_number, 'expiresOn', b.expires_on::text) AS batch,
+              x.quantity::float8 AS quantity, b.unit_cost::float8 AS "unitCost",
+              x.reason, x.notes,
+              CASE WHEN l.id IS NOT NULL THEN json_build_object('id', l.id, 'name', l.name) END AS location,
+              CASE WHEN g.id IS NOT NULL THEN json_build_object('id', g.id, 'name', g.name) END AS "group",
+              x.supplier, x.document_number AS "documentNumber", x.currency,
+              x.unit_price::float8 AS "unitPrice", x.exchange_rate::float8 AS "exchangeRate",
+              x.purchase_quantity::float8 AS "purchaseQuantity", x.purchase_unit AS "purchaseUnit",
+              x.kg_per_unit::float8 AS "kgPerUnit", x.total_price::float8 AS "totalPrice",
+              x.total_cost::float8 AS "totalCost", x.has_proof AS "hasProof",
+              x.created_at AS "createdAt", ${ACTOR('u')} AS "createdBy"
+       ${from}
+       ORDER BY x.date DESC, x.created_at DESC
+       LIMIT ${limit} OFFSET ${(page - 1) * limit}`,
+      where.params,
+    );
+    return { items, total, page, limit };
+  }
+
+  // ── Reportes ────────────────────────────────────────────────────────────
+
+  /** Compras y salidas del período, agrupadas por artículo, mes, tipo y destino. */
+  findCostRows(
+    from: string,
+    to: string,
+    category?: InventoryCategory,
+  ): Promise<CostRow[]> {
+    return this.db.query<CostRow[]>(
+      `SELECT i.id AS "itemId", i.name, i.category, i.unit, x.month, x.type,
+              x.location_id AS "locationId", l.name AS "locationName",
+              x.group_id AS "groupId", g.name AS "groupName",
+              SUM(x.quantity)::float8 AS quantity, SUM(x.cost)::float8 AS cost
+         FROM (
+           SELECT b.item_id, to_char(b.received_on, 'YYYY-MM') AS month, 'PURCHASE' AS type,
+                  NULL::uuid AS location_id, NULL::uuid AS group_id,
+                  b.quantity, b.total_cost AS cost
+             FROM inventory_batches b
+            WHERE b.received_on BETWEEN $1::date AND $2::date
+           UNION ALL
+           SELECT m.item_id, to_char(m.date, 'YYYY-MM'), m.type, m.location_id, m.group_id,
+                  m.quantity, ROUND(m.quantity * b.unit_cost, 2)
+             FROM inventory_movements m JOIN inventory_batches b ON b.id = m.batch_id
+            WHERE m.date BETWEEN $1::date AND $2::date
+         ) x
+         JOIN inventory_items i ON i.id = x.item_id
+         LEFT JOIN locations l ON l.id = x.location_id
+         LEFT JOIN animal_groups g ON g.id = x.group_id
+        WHERE i.deleted_at IS NULL AND ($3::varchar IS NULL OR i.category = $3)
+        GROUP BY i.id, i.name, i.category, i.unit, x.month, x.type, x.location_id, l.name, x.group_id, g.name`,
+      [from, to, category ?? null],
+    );
+  }
+
+  /** Lotes con saldo vencidos o que vencen en los próximos días. */
+  findExpiringBatches(today: string): Promise<ExpiringBatchRow[]> {
+    return this.db.query<ExpiringBatchRow[]>(
+      `SELECT b.id AS "batchId", i.id AS "itemId", i.name, i.category, i.unit,
+              b.batch_number AS "batchNumber", b.expires_on::text AS "expiresOn",
+              b.remaining::float8 AS remaining,
+              ROUND(b.remaining * b.unit_cost, 2)::float8 AS value
+         FROM (${BATCH_STOCK}) b
+         JOIN inventory_items i ON i.id = b.item_id AND i.deleted_at IS NULL
+        WHERE b.remaining > 0 AND b.expires_on <= $1::date + ${EXPIRING_DAYS}
+        ORDER BY b.expires_on, i.name`,
+      [today],
+    );
+  }
+}

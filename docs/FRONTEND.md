@@ -29,7 +29,8 @@ El contrato completo de cada endpoint (todos los campos, todos los códigos de e
 21. [Módulo: Indicadores](#21-módulo-indicadores)
 22. [Módulo: Ubicaciones y lotes](#22-módulo-ubicaciones-y-lotes)
 23. [Módulo: Comercialización](#23-módulo-comercialización)
-24. [Orden sugerido de implementación](#24-orden-sugerido-de-implementación)
+24. [Módulo: Inventario](#24-módulo-inventario)
+25. [Orden sugerido de implementación](#25-orden-sugerido-de-implementación)
 
 ---
 
@@ -3262,7 +3263,125 @@ Reglas completas en [API.md › Comercialización](API.md#comercialización).
 
 ---
 
-## 24. Orden sugerido de implementación
+## 24. Módulo: Inventario
+
+Existencias y costo de alimentos, medicamentos, herramientas y equipos. Detalle en [API.md](API.md#inventario).
+
+### 24.1 Conceptos
+
+- **Artículo** (qué se guarda) → **compras** (lotes con su costo y vencimiento) → **movimientos** (consumos, ajustes, bajas).
+- **El stock nunca se edita:** no hay campo "stock" en el formulario del artículo. Se cambia con una compra, un consumo, un ajuste o una baja.
+- **Herramientas y equipos no se consumen:** no muestre "Registrar consumo" ni "Vencido" para `TOOL` y `EQUIPMENT`, ni el campo de vencimiento en sus compras.
+- **Medicamentos:** el vencimiento de la compra es obligatorio.
+- **Alimentos siempre en kg.** Se compran en kg, quintales (46 kg), arrobas (11,5 kg), libras (0,46 kg), toneladas, gramos, o por bolsa o fardo indicando cuántos kg trae cada uno; la API lo convierte a kg.
+- **Compra por monto total:** se escribe lo que se pagó en total; la API calcula el costo por unidad. Comprobante o recibo opcional.
+- **Costos opcionales:** sin `inventory:read-costs` la API no envía `stockValue`, `averageCost`, `unitCost`, `unitPrice`, `totalPrice`, `currency`, `exchangeRate`, `value`, `totalCost`, `proof` ni `hasProof`. Oculte esas columnas y el comprobante; no muestre 0.
+- **Moneda:** el costo siempre se muestra en Bs. Una compra puede cargarse en USD (necesita el tipo de cambio de su fecha, como en [23.7](#237-dólares-y-tipo-de-cambio)); muestre también "USD x a y".
+
+### 24.2 Tipos
+
+```ts
+export type InventoryCategory = 'FEED' | 'MEDICINE' | 'TOOL' | 'EQUIPMENT';
+export type InventoryUnit = 'KG' | 'G' | 'L' | 'ML' | 'M' | 'UNIT' | 'DOSE' | 'TABLET' | 'BAG' | 'BALE';
+/** Medida en que se compró: la del artículo o, en artículos en kg, otra que se convierte a kg. */
+export type PurchaseUnit = InventoryUnit | 'QUINTAL' | 'ARROBA' | 'POUND' | 'TON';
+export type InventoryMovementType = 'CONSUMPTION' | 'ADJUSTMENT_IN' | 'ADJUSTMENT_OUT' | 'LOSS' | 'EXPIRED';
+export type InventoryBatchStatus = 'OK' | 'EXPIRING' | 'EXPIRED' | 'EMPTY';
+
+export interface InventoryItem {
+  id: string;
+  category: InventoryCategory;
+  name: string;
+  unit: InventoryUnit;
+  description: string | null;
+  veterinaryProduct: { id: string; name: string } | null;
+  minStock: number | null;
+  isActive: boolean;
+  stock: number;
+  stockValue?: number;          // inventory:read-costs
+  averageCost?: number | null;  // inventory:read-costs
+  nextExpiry: string | null;
+  expiringBatches: number;
+  expiredBatches: number;
+  expiredQuantity: number;
+  lastPurchase: string | null;
+  batches: number;
+  lowStock: boolean;
+}
+
+export interface InventoryBatch {
+  id: string;
+  receivedOn: string;
+  batchNumber: string | null;
+  expiresOn: string | null;
+  quantity: number;          // lo que entró al stock, en la unidad del artículo
+  remaining: number;
+  purchaseQuantity: number;  // lo que se escribió al comprar
+  purchaseUnit: PurchaseUnit;
+  kgPerUnit: number | null;  // kg por bolsa o fardo
+  currency?: 'BOB' | 'USD';
+  exchangeRate?: number | null;
+  totalPrice?: number;       // total pagado, en la moneda de la compra
+  totalCost?: number;        // total en Bs
+  unitPrice?: number;
+  unitCost?: number;
+  value?: number;
+  proof?: { fileName: string; mimeType: string; sizeBytes: number } | null;
+  supplier: string | null;
+  documentNumber: string | null;
+  notes: string | null;
+  movements: number;
+  status: InventoryBatchStatus;
+  createdBy: { id: string; name: string } | null;
+}
+```
+
+**Etiquetas**
+
+| Valor | Etiqueta |
+| --- | --- |
+| `FEED` / `MEDICINE` / `TOOL` / `EQUIPMENT` | Alimentos / Medicamentos / Herramientas / Equipos |
+| `KG` `G` `L` `ML` `M` | kg, g, L, ml, m |
+| `UNIT` `DOSE` `TABLET` `BAG` `BALE` | unidades, dosis, comprimidos, bolsas, fardos |
+| `QUINTAL` `ARROBA` `POUND` `TON` (medida de compra) | Quintales (46 kg), Arrobas (11,5 kg), Libras (0,46 kg), Toneladas (1000 kg) |
+| `PURCHASE` | Compra |
+| `CONSUMPTION` | Consumo |
+| `ADJUSTMENT_IN` / `ADJUSTMENT_OUT` | Ajuste a favor / Ajuste en contra |
+| `LOSS` | Baja |
+| `EXPIRED` | Vencido |
+| `EXPIRING` / `EXPIRED` / `EMPTY` (lote) | Por vencer / Vencido / Agotado |
+
+### 24.3 Pantallas
+
+| Pantalla | Endpoint | Qué mostrar |
+| --- | --- | --- |
+| **Inventario** | `GET /inventory/summary`, `GET /inventory/items` | Tarjetas por rubro (artículos, valor del stock, avisos). Avisos: bajo el mínimo, por vencer, vencidos con saldo. Tabla: nombre, rubro, stock con su unidad, mínimo, valor, próximo vencimiento, etiquetas "Bajo mínimo", "Por vencer", "Vencido". Filtros: rubro (pestañas), texto, estado, aviso. Botón "Nuevo artículo". |
+| **Ficha del artículo** | `GET /inventory/items/:id` | Datos, stock, valor y costo promedio; tabla de compras con saldo, vencimiento y estado; historial (`GET /inventory/movements?itemId=`). Botones: Registrar compra, Registrar consumo, Ajuste o baja, Editar, Desactivar. |
+| **Movimientos** | `GET /inventory/movements` | Historial general con filtros de rubro, tipo y período. Anular (con confirmación: si se repartió entre lotes se anula todo). |
+| **Costos** | `GET /inventory/costs` | Solo con `inventory:read-costs`. Período, rubro; totales, por rubro, por mes, por artículo y por ubicación o lote de manejo. |
+
+### 24.4 Formularios
+
+- **Artículo:** rubro, nombre, unidad, descripción, stock mínimo, producto veterinario (solo medicamentos). Con compras, rubro y unidad quedan bloqueados. En alimentos la unidad queda fija en kg.
+- **Compra:** fecha, cantidad y **medida de compra** (solo en artículos en kg: kg, quintales, arrobas, libras, toneladas, bolsas o sacos, fardos, gramos), **kg por bolsa o fardo** (si se eligió envase), **monto total pagado** y moneda, **comprobante o recibo** (opcional), n.º de lote o de serie, vencimiento (según rubro), proveedor, factura, notas. Muestre en vivo cuánto entra al stock ("Entran 92 kg al stock"), el costo por unidad que resulta y, en USD, el equivalente en Bs.
+- **Comprobante:** al elegir el archivo, súbalo (`POST /inventory/purchase-proofs`) y envíe su `id` como `proofId`. Al corregir: `proofId: null` para quitarlo; sin el campo se conserva. En la tabla de compras, botón "Comprobante" que abre `GET /inventory/batches/:id/proof` (con el token: descárguelo y ábralo como blob).
+- **Tabla de compras:** saldo, lo que entró ("de 500 kg") y lo que se compró si fue en otra medida ("20 fardos de 25 kg", "2 quintales"); costo: total pagado y costo por unidad.
+- **Consumo:** cantidad (con el stock disponible al lado), fecha, lote (opcional: "Automático: primero el que vence antes"; no liste lotes vencidos ni agotados), ubicación y lote de manejo opcionales.
+- **Ajuste o baja:** tipo (los que admite el rubro), cantidad, fecha, lote (obligatorio en ajuste a favor y vencido), motivo obligatorio.
+- Valide en el formulario lo mismo que la API: cantidades enteras en unidades por pieza, sin fechas futuras, no más que el saldo. Muestre el `message` del `400` igual.
+
+### 24.5 Permisos
+
+| Permiso | Habilita |
+| --- | --- |
+| `inventory:read` | Ver el módulo (menú "Inventario") |
+| `inventory:read-costs` | Montos, columna de valor y pantalla Costos |
+| `inventory:manage` | Crear, editar, desactivar y eliminar artículos |
+| `inventory:purchase` (+ `read-costs`) | Registrar, corregir y eliminar compras |
+| `inventory:move` | Registrar y anular consumos |
+| `inventory:adjust` | Registrar y anular ajustes y bajas |
+
+## 25. Orden sugerido de implementación
 
 1. **Base:** cliente HTTP con refresh ([sección 2](#2-cliente-http-tokens-refresh-y-errores)), tipos y etiquetas.
 2. **Autenticación:** login, cambio de contraseña obligatorio, sesión al recargar, logout, guard de rutas.
@@ -3284,6 +3403,7 @@ Reglas completas en [API.md › Comercialización](API.md#comercialización).
 18. **Indicadores:** edad y crecimiento en la ficha del animal, causa de muerte en la salida, y el tablero ([sección 21](#21-módulo-indicadores)).
 19. **Ubicaciones y lotes:** catálogos, diálogo Mover, columnas y filtros en el listado, pestaña Movimientos y "Cargar corral o lote" en las operaciones masivas ([sección 22](#22-módulo-ubicaciones-y-lotes)).
 20. **Comercialización:** clientes, oferta y catálogo PDF, reservas, nueva venta, pagos con recibo, comisiones y reporte ([sección 23](#23-módulo-comercialización)).
+21. **Inventario:** artículos, compras con costo, consumos, ajustes y bajas, avisos de mínimo y vencimiento, y reporte de costos ([sección 24](#24-módulo-inventario)).
 
 ### Checklist rápido
 

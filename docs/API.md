@@ -38,6 +38,7 @@ Salvo los marcados como **Público**, todos los endpoints exigen un access token
 - [Exportación a Excel](#exportación-a-excel)
 - [Ubicaciones y lotes](#ubicaciones-y-lotes)
 - [Comercialización](#comercialización)
+- [Inventario](#inventario)
 - [Indicadores](#indicadores)
 - [Sistema](#sistema)
 - [Modelos de respuesta](#modelos-de-respuesta)
@@ -186,6 +187,12 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `sales:override` | Comercialización | Modificar y anular ventas y pagos ajenos o pasados los 20 minutos de registrados |
 | `sales:return` | Comercialización | Registrar devoluciones de animales vendidos, con justificación, dentro del plazo de la venta |
 | `exchange-rates:manage` | Comercialización | Registrar, corregir y quitar el tipo de cambio diario del dólar (consultarlo no pide permiso) |
+| `inventory:read` | Inventario | Ver el inventario de alimentos, medicamentos, herramientas y equipos: stock, compras, movimientos y avisos (los montos exigen además `inventory:read-costs`) |
+| `inventory:read-costs` | Inventario | Ver los costos del inventario: precio de las compras, valor del stock y reporte de costos |
+| `inventory:manage` | Inventario | Crear, editar, desactivar y eliminar artículos del inventario |
+| `inventory:purchase` | Inventario | Registrar, corregir y eliminar compras (exige además `inventory:read-costs`) |
+| `inventory:move` | Inventario | Registrar y anular consumos de alimentos y medicamentos |
+| `inventory:adjust` | Inventario | Registrar y anular ajustes de conteo y bajas (pérdida, rotura, vencimiento), con motivo |
 | `indicators:read` | Indicadores | Ver el tablero de indicadores: rebaño, evolución del inventario, crecimiento y mortalidad (los costos sanitarios exigen además `health:read`) |
 | `notifications:settings` | Sistema | Configurar los controles (meses entre controles de peso y sanitarios, edad de destete) y la revisión diaria de avisos |
 
@@ -270,6 +277,21 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `GET` | [`/indicators/growth`](#get-indicatorsgrowth) | `indicators:read` + `animals:read` |
 | `GET` | [`/indicators/mortality`](#get-indicatorsmortality) | `indicators:read` + `animals:read` |
 | `GET` | [`/indicators/health-costs`](#get-indicatorshealth-costs) | `indicators:read` + `health:read` |
+| `GET` | [`/inventory/summary`](#endpoints) | `inventory:read` |
+| `GET` | [`/inventory/items`](#endpoints) | `inventory:read` |
+| `GET` | [`/inventory/items/:id`](#endpoints) | `inventory:read` |
+| `POST` | [`/inventory/items`](#endpoints) | `inventory:manage` |
+| `PATCH` | [`/inventory/items/:id`](#endpoints) | `inventory:manage` |
+| `DELETE` | [`/inventory/items/:id`](#endpoints) | `inventory:manage` |
+| `POST` | [`/inventory/items/:id/batches`](#endpoints) | `inventory:purchase` + `inventory:read-costs` |
+| `PATCH` | [`/inventory/batches/:id`](#endpoints) | `inventory:purchase` + `inventory:read-costs` |
+| `DELETE` | [`/inventory/batches/:id`](#endpoints) | `inventory:purchase` + `inventory:read-costs` |
+| `POST` | [`/inventory/purchase-proofs`](#endpoints) | `inventory:purchase` + `inventory:read-costs` |
+| `GET` | [`/inventory/batches/:id/proof`](#endpoints) | `inventory:read` + `inventory:read-costs` |
+| `POST` | [`/inventory/items/:id/movements`](#endpoints) | `inventory:move` o `inventory:adjust` |
+| `DELETE` | [`/inventory/movements/:id`](#endpoints) | `inventory:move` o `inventory:adjust` |
+| `GET` | [`/inventory/movements`](#endpoints) | `inventory:read` |
+| `GET` | [`/inventory/costs`](#endpoints) | `inventory:read` + `inventory:read-costs` |
 | `GET` | [`/animals/:animalId/activity`](#get-animalsanimalidactivity) | `audit:read` |
 | `POST` | [`/users`](#post-users) | `users:create` |
 | `GET` | [`/users`](#get-users) | `users:read` |
@@ -3043,6 +3065,200 @@ Los dos piden los mismos permisos y devuelven el detalle de la venta. La comisi�
 **Permiso:** `sales:read`. Situación comercial del animal, para su ficha: `{ "offer": {...} | null, "reservation": {...} | null, "sale": {...} | null }`. `offer` trae `id`, `offeredOn`, `notes`, `currency`, `listPrice` y `listPriceBs`; `reservation` es la activa y `sale` la [venta](#venta) vigente (`null` si es de otro vendedor y el usuario no tiene `sales:read-all`). Un animal vendido sin este módulo tiene los tres en `null`.
 
 ---
+
+## Inventario
+
+Existencias y costo de **alimentos, medicamentos, herramientas y equipos**. Todo en `/inventory`.
+
+- **Artículo:** lo que se guarda (balanceado, ivermectina, tijera de esquila, balanza). Tiene rubro, unidad y stock mínimo.
+- **Compra (lote):** cada entrada de stock es un lote, con la cantidad y la medida en que se compró, el **monto total pagado**, vencimiento, n.º de lote o de serie, proveedor, factura y un **comprobante opcional**. La API calcula lo que entra al stock (en la unidad del artículo) y el costo unitario.
+- **Movimiento:** consumo, ajuste o baja. Siempre sale de un lote: así **cada salida vale lo que costó su compra**.
+- **El stock y su valor nunca se envían para editar**: la API los calcula de las compras y los movimientos.
+- **Montos reservados:** sin `inventory:read-costs` la API **no envía** `stockValue`, `averageCost`, `unitCost`, `unitPrice`, `totalPrice`, `exchangeRate`, `currency`, `value`, `totalCost`, `proof` ni `hasProof`, ni deja ver los comprobantes. El resto (cantidades, vencimientos, avisos) sí.
+
+### Rubros y reglas
+
+| Rubro | `category` | Vencimiento | Movimientos |
+| --- | --- | --- | --- |
+| Alimentos | `FEED` | Opcional | Consumo, ajustes, baja, vencido |
+| Medicamentos | `MEDICINE` | **Obligatorio** | Consumo, ajustes, baja, vencido |
+| Herramientas | `TOOL` | No se admite | Ajustes y baja (no se consumen) |
+| Equipos | `EQUIPMENT` | No se admite | Ajustes y baja (no se consumen) |
+
+**Unidades** (`unit`): `KG`, `G`, `L`, `ML`, `M` (metros), `UNIT` (unidades), `DOSE` (dosis), `TABLET` (comprimidos), `BAG` (bolsas), `BALE` (fardos). En `UNIT`, `DOSE`, `TABLET`, `BAG` y `BALE` la cantidad debe ser **entera**; en las demás, hasta 3 decimales.
+
+**Los alimentos se llevan siempre en kg** (`400` si se crea o cambia un alimento a otra unidad). Un alimento que ya tenía compras en otra unidad antes de este cambio la conserva.
+
+**Medidas de compra** (`purchaseUnit`). Un artículo en kg (todos los alimentos) se puede comprar en otras medidas; la API lo convierte a kg (medidas bolivianas):
+
+| `purchaseUnit` | Equivale a |
+| --- | --- |
+| `KG` | 1 kg |
+| `G` | 0,001 kg |
+| `QUINTAL` | 46 kg (100 libras) |
+| `ARROBA` | 11,5 kg (25 libras) |
+| `POUND` | 0,46 kg (libra) |
+| `TON` | 1000 kg |
+| `BAG` / `BALE` | `kgPerUnit` kg cada bolsa o fardo (obligatorio; la cantidad, entera) |
+
+Los demás artículos se compran en su propia unidad (`400` con otra medida). Sin `purchaseUnit` se toma la unidad del artículo.
+
+**Tipos de movimiento** (`type`):
+
+| `type` | Significa | Permiso | Lote |
+| --- | --- | --- | --- |
+| `CONSUMPTION` | Uso o consumo (alimentar, aplicar). Opcional: `locationId` (corral, potrero) y `groupId` (lote de manejo) para repartir el costo. | `inventory:move` | Opcional |
+| `ADJUSTMENT_IN` | Ajuste a favor: el conteo encontró más. Toma el costo del lote. | `inventory:adjust` | **Obligatorio** |
+| `ADJUSTMENT_OUT` | Ajuste en contra: el conteo encontró menos. | `inventory:adjust` | Opcional |
+| `LOSS` | Baja: pérdida, rotura, robo, desgaste. | `inventory:adjust` | Opcional |
+| `EXPIRED` | Baja por vencimiento. Solo un lote ya vencido. | `inventory:adjust` | **Obligatorio** |
+
+En el historial aparece además `PURCHASE` (las compras). `reason` es obligatorio salvo en `CONSUMPTION`.
+
+**Salidas sin lote: primero lo que vence antes (FEFO).** Si no se indica `batchId`, la API reparte la cantidad entre los lotes con saldo: primero el que vence antes, los que no vencen al final y, a igual vencimiento, el más antiguo. Solo toma lotes comprados hasta la fecha del movimiento y, en un consumo, **no toma lotes vencidos** (lo vencido se da de baja, no se usa). Una salida repartida entre varios lotes crea un movimiento por lote con el mismo `operationId`.
+
+**Validaciones (`400`):**
+
+- No sale más de lo que hay: `Stock insuficiente al 22/12/2026: hay 50 kg disponibles` (y "sin contar lotes vencidos" si los hay). En un lote elegido: `El lote L-7 tiene 4 kg: no alcanza`.
+- Fechas: ni la compra ni el movimiento pueden ser futuros; un movimiento no puede ser anterior a la compra del lote. El vencimiento debe ser posterior a la compra.
+- No se consume de un lote vencido (`El lote venció el 15/01/2027: no se puede usar, regístrelo como vencido`); no se registra como vencido un lote que todavía no venció.
+- Un artículo **desactivado** no recibe compras (sí salidas, para usar lo que queda).
+- Con compras registradas, el artículo **no cambia de rubro ni de unidad**, y **no se elimina** (se desactiva).
+- Una compra **con movimientos no se elimina**; su cantidad no puede quedar por debajo de lo que ya salió; su fecha no puede pasar a ser posterior a sus movimientos; su vencimiento no puede quedar antes de un consumo ya registrado.
+- La ubicación y el lote de manejo deben existir y son solo para consumos.
+
+Dos salidas a la vez sobre el mismo artículo no pueden gastar el mismo saldo: la API bloquea sus lotes mientras registra.
+
+### Costo y moneda
+
+- El costo de todo está en **Bs**. Se registra el **monto total pagado** (`totalPrice`, en la moneda de la compra). La API calcula `totalCost` (el total en Bs), `unitPrice = totalPrice / quantity` y `unitCost = totalCost / quantity`, con 8 decimales para que el total no pierda centavos. `quantity` es lo que entró al stock (en kg, si se compró en quintales, bolsas, etc.).
+- Una compra puede registrarse en dólares: `currency: "USD"` y `totalPrice` en dólares. La API usa el [tipo de cambio](#tipo-de-cambio-exchange-rates) **de la fecha de compra** (`400` si falta) y guarda `exchangeRate` y `totalCost = totalPrice × exchangeRate` (redondeado a centavos). Corregir otro dato de la compra conserva su tipo de cambio; cambiar la fecha o la moneda lo recalcula.
+- **Valor del stock** (`stockValue`) = saldo de cada lote × su costo, redondeado a centavos por lote. **Costo promedio** (`averageCost`) = valor / stock.
+- **Costo de una salida** (`totalCost`) = cantidad × costo de su lote. Si se corrige el costo de una compra, se corrigen también sus salidas. En el historial y el reporte, **una compra vale su total exacto** (`totalCost`).
+
+### Comprobante de compra
+
+Opcional: foto o PDF de la factura, nota o recibo (PDF, JPG, PNG o WEBP, hasta 10 MB; se reconoce por su contenido, no por el nombre).
+
+1. `POST /inventory/purchase-proofs` (multipart, campo `file`) → `{ id, fileName, mimeType, sizeBytes }`.
+2. Ese `id` va como `proofId` al registrar o corregir la compra. Cada comprobante sirve para una sola compra y solo lo usa quien lo subió (`400`). Al corregir, `proofId: null` lo quita y otro `id` lo reemplaza; el anterior se borra, igual que al eliminar la compra.
+3. `GET /inventory/batches/:id/proof` devuelve el archivo (`404` si la compra no tiene).
+
+Un comprobante subido que no se usa se borra al día siguiente.
+
+### Artículo
+
+```json
+{
+  "id": "uuid",
+  "category": "MEDICINE",
+  "name": "Ivermectina 1%",
+  "unit": "ML",
+  "description": "Frasco 500 ml",
+  "veterinaryProduct": { "id": "uuid", "name": "Ivomec" },   // o null; solo medicamentos
+  "minStock": 500,              // o null
+  "isActive": true,
+  "stock": 450,
+  "stockValue": 1125,           // con inventory:read-costs
+  "averageCost": 2.5,           // con inventory:read-costs; null sin stock
+  "nextExpiry": "2027-08-01",   // vencimiento más próximo con saldo, sin contar lo vencido
+  "expiringBatches": 0,         // lotes con saldo que vencen en los próximos 30 días
+  "expiredBatches": 0,          // lotes vencidos con saldo
+  "expiredQuantity": 0,
+  "lastPurchase": "2026-12-01",
+  "batches": 2,                 // compras registradas
+  "lowStock": true,             // stock en el mínimo o por debajo
+  "createdAt": "...", "updatedAt": "..."
+}
+```
+
+`GET /inventory/items/:id` agrega `batchList`, las compras de la más reciente a la más antigua:
+
+```json
+{
+  "id": "uuid", "itemId": "uuid",
+  "receivedOn": "2026-12-01", "batchNumber": "L-B", "expiresOn": "2027-08-01",
+  "quantity": 500,        // entró al stock, en la unidad del artículo
+  "remaining": 450,       // saldo
+  "purchaseQuantity": 500, "purchaseUnit": "ML", "kgPerUnit": null, // lo que se escribió al comprar
+  "currency": "BOB", "exchangeRate": null,
+  "totalPrice": 1250, "totalCost": 1250,                // total pagado (moneda de la compra) y en Bs
+  "unitPrice": 2.5, "unitCost": 2.5, "value": 1125,
+  "proof": { "fileName": "factura.pdf", "mimeType": "application/pdf", "sizeBytes": 48211 }, // o null
+  "supplier": "Agrovet", "documentNumber": "F-1234", "notes": null,
+  "movements": 1,         // si es > 0 la compra no se elimina
+  "status": "OK",         // OK | EXPIRING (vence en 30 días) | EXPIRED (vencido con saldo) | EMPTY (sin saldo)
+  "createdAt": "...", "createdBy": { "id": "uuid", "name": "Ana Pérez" }
+}
+```
+
+### Endpoints
+
+| Método | Permiso | Descripción |
+| --- | --- | --- |
+| `GET /inventory/summary` | `inventory:read` | Valor del stock (total y por rubro), cantidad de artículos y avisos: `lowStock` (artículos activos en el mínimo o debajo), `expiring` (lotes con saldo que vencen en `expiringDays` días, con `daysLeft`) y `expired` (lotes vencidos con saldo). |
+| `GET /inventory/items` | `inventory:read` | Artículos [paginados](#paginación), por rubro y nombre. Filtros: `category`, `search` (nombre o descripción), `status` (`ACTIVE` por defecto, `INACTIVE`, `ALL`), `alert` (`LOW_STOCK`, `EXPIRING`, `EXPIRED`). |
+| `GET /inventory/items/:id` | `inventory:read` | Artículo con `batchList`. |
+| `POST /inventory/items` | `inventory:manage` | `{ category, name, unit, description?, veterinaryProductId?, minStock?, isActive? }`. `409` si ya hay otro con ese nombre en el rubro. `veterinaryProductId` solo en medicamentos, uno por producto. |
+| `PATCH /inventory/items/:id` | `inventory:manage` | Lo modificado; `null` vacía. Desactivar: `{ "isActive": false }`. |
+| `DELETE /inventory/items/:id` | `inventory:manage` | `204`. Solo sin compras. |
+| `POST /inventory/items/:id/batches` | `inventory:purchase` + `inventory:read-costs` | Registra una compra: `{ receivedOn, purchaseQuantity, purchaseUnit?, kgPerUnit?, totalPrice, currency?, batchNumber?, expiresOn?, supplier?, documentNumber?, notes?, proofId? }`. Ej.: 2 quintales por Bs 500 → `{ "purchaseQuantity": 2, "purchaseUnit": "QUINTAL", "totalPrice": 500 }` (entran 92 kg a Bs 5,43478261 el kg). |
+| `PATCH /inventory/batches/:id` | `inventory:purchase` + `inventory:read-costs` | Corrige una compra (mismos campos; `proofId: null` quita el comprobante). |
+| `DELETE /inventory/batches/:id` | `inventory:purchase` + `inventory:read-costs` | Elimina una compra sin movimientos (y su comprobante). |
+| `POST /inventory/purchase-proofs` | `inventory:purchase` + `inventory:read-costs` | Sube un comprobante (multipart, `file`). Ver [Comprobante de compra](#comprobante-de-compra). |
+| `GET /inventory/batches/:id/proof` | `inventory:read` + `inventory:read-costs` | Archivo del comprobante de la compra. |
+| `POST /inventory/items/:id/movements` | `inventory:move` (consumo) o `inventory:adjust` (el resto) | `{ type, quantity, date, batchId?, reason?, notes?, locationId?, groupId? }`. |
+| `DELETE /inventory/movements/:id` | Igual que al registrarlo | Anula el movimiento; si se repartió entre lotes, **toda la operación**. Un ajuste a favor del que ya se usó parte no se anula (`400`). |
+| `GET /inventory/movements` | `inventory:read` | Historial [paginado](#paginación) de compras y movimientos, del más reciente al más antiguo. Filtros: `itemId`, `category`, `type` (incluye `PURCHASE`), `from`, `to`. |
+| `GET /inventory/costs` | `inventory:read` + `inventory:read-costs` | Reporte de costos del período (`from` y `to` obligatorios, `category` opcional). |
+
+Las compras, los movimientos y los cambios de compras y artículos devuelven el **artículo actualizado** (con `batchList`). El eliminar artículo responde `204`.
+
+**Movimiento** (`GET /inventory/movements`):
+
+```json
+{
+  "id": "uuid",
+  "operationId": "uuid",     // null en las compras
+  "type": "CONSUMPTION",     // o PURCHASE, ADJUSTMENT_IN, ...
+  "direction": "OUT",        // IN: compras y ajustes a favor
+  "date": "2026-12-22",
+  "item": { "id": "uuid", "name": "Balanceado ovino", "category": "FEED", "unit": "KG" },
+  "batch": { "id": "uuid", "batchNumber": null, "expiresOn": null },
+  "quantity": 200,
+  "unitCost": 3.48, "totalCost": 696,                       // con inventory:read-costs
+  "reason": null, "notes": null,
+  "location": { "id": "uuid", "name": "Corral 1" },          // o null
+  "group": null,
+  "supplier": null, "documentNumber": null,                  // solo compras
+  "purchaseQuantity": null, "purchaseUnit": null, "kgPerUnit": null, // solo compras: lo que se escribió
+  "currency": null, "unitPrice": null, "exchangeRate": null, // solo compras, con inventory:read-costs
+  "totalPrice": null, "hasProof": false,                     // solo compras, con inventory:read-costs
+  "createdAt": "...", "createdBy": { "id": "uuid", "name": "Ana Pérez" }
+}
+```
+
+**Reporte de costos** (`GET /inventory/costs?from=2026-12-01&to=2026-12-31`). Todo en Bs. `purchases`: compras del período. `consumption`: costo de lo consumido. `losses`: ajustes en contra, bajas y vencidos. `adjustmentsIn`: ajustes a favor.
+
+```json
+{
+  "from": "2026-12-01", "to": "2026-12-31", "category": null,
+  "totals": { "purchases": 6146, "consumption": 1621, "losses": 150, "adjustmentsIn": 0 },
+  "byCategory": [{ "category": "FEED", "label": "alimentos", "purchases": 1096, "consumption": 896, "losses": 0, "adjustmentsIn": 0 }],
+  "byMonth": [{ "month": "2026-12", "purchases": 6146, "consumption": 1621, "losses": 150, "adjustmentsIn": 0 }],
+  "byItem": [{
+    "itemId": "uuid", "name": "Balanceado ovino", "category": "FEED", "unit": "KG",
+    "purchasedQuantity": 300, "consumedQuantity": 250, "lostQuantity": 0,
+    "purchases": 1096, "consumption": 896, "losses": 0, "adjustmentsIn": 0
+  }],
+  "byLocation": [{ "id": "uuid", "name": "Corral 1", "consumption": 896 }],   // id null: "Sin ubicación"
+  "byGroup": [{ "id": null, "name": "Sin lote de manejo", "consumption": 896 }]
+}
+```
+
+`byItem` viene ordenado por costo (consumo + bajas) de mayor a menor; `byLocation` y `byGroup`, por consumo. `400` si `from` es posterior a `to`.
+
+Los cambios quedan en la [actividad](#get-auditactivity) como `inventory_items`, `inventory_batches` e `inventory_movements`. En las compras, el precio, el costo y el tipo de cambio se ven como `[oculto]` sin `inventory:read-costs`.
 
 ## Indicadores
 

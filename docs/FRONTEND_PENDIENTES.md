@@ -21,7 +21,7 @@ Las reglas generales (cliente HTTP, permisos, etiquetas, formato de nulos, monto
 | 1 | Indicadores, edad, crecimiento y causa de muerte | Hecho | Casi completo: falta el **pico de crecimiento** |
 | 2 | Lotes y ubicaciones (corrales) | Hecho | **Listo para hacer** |
 | 3 | Comercialización de reproductores | Hecho | Hecho; **3.2** (vendedores con usuario, crédito, comprobantes y devoluciones) implementada, falta probarla en el navegador |
-| 4 | Inventario de insumos veterinarios | Pendiente | Esperando backend |
+| 4 | Inventario (alimentos, medicamentos, herramientas y equipos) con costo | Hecho (núcleo); compras por monto total, en quintales/toneladas/bolsas/fardos (alimentos en kg) y con comprobante | Hecho, incluido lo de compras; falta el enlace con el registro sanitario |
 | 5 | Mejora genética y plan sanitario | Pendiente | Esperando backend |
 
 ---
@@ -272,7 +272,17 @@ Botón **"Estado de cuenta"** en la ficha de la venta (`GET /sales/:id/statement
 
 ---
 
-## Fase 4: Inventario de insumos veterinarios — Esperando backend
+## Fase 4: Inventario — Núcleo hecho
+
+El inventario se amplió a **alimentos, medicamentos, herramientas y equipos**, con su costo. Ya están la API ([API.md › Inventario](API.md#inventario)) y las pantallas ([FRONTEND.md › 24](FRONTEND.md#24-módulo-inventario)): artículos, compras por lote con costo (también en USD), consumos FEFO, ajustes y bajas con motivo, avisos de mínimo y vencimiento, y reporte de costos. Los permisos definitivos son `inventory:read`, `inventory:read-costs`, `inventory:manage`, `inventory:purchase`, `inventory:move` e `inventory:adjust`.
+
+**Pendiente** (lo que sigue de la propuesta original):
+
+- Descontar el stock al registrar un evento sanitario y tomar el costo del lote (hoy el registro sanitario sigue con lote y costo a mano).
+- Notificaciones de stock bajo, vencimiento y stock insuficiente para la próxima vacunación general.
+
+La propuesta original de esta fase, como referencia:
+
 
 Existencias de vacunas y medicamentos, con vencimientos y costo automático en el registro sanitario.
 

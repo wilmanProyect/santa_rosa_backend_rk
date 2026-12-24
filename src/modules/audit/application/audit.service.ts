@@ -77,6 +77,14 @@ const RESTRICTED_FIELDS: Record<string, Record<string, string[]>> = {
     damages_amount: [PERMISSIONS.ANIMALS_READ_PRICE],
   },
   sellers: { commission_value: [PERMISSIONS.SALES_COMMISSIONS] },
+  inventory_batches: {
+    unit_price: [PERMISSIONS.INVENTORY_READ_COSTS],
+    unit_cost: [PERMISSIONS.INVENTORY_READ_COSTS],
+    exchange_rate: [PERMISSIONS.INVENTORY_READ_COSTS],
+    total_price: [PERMISSIONS.INVENTORY_READ_COSTS],
+    total_cost: [PERMISSIONS.INVENTORY_READ_COSTS],
+    proof_id: [PERMISSIONS.INVENTORY_READ_COSTS],
+  },
 };
 
 const HIDDEN = '[oculto]';

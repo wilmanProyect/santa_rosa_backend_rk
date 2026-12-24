@@ -76,6 +76,13 @@ export const PERMISSIONS = {
   SALES_RETURN: 'sales:return',
   EXCHANGE_RATES_MANAGE: 'exchange-rates:manage',
 
+  INVENTORY_READ: 'inventory:read',
+  INVENTORY_READ_COSTS: 'inventory:read-costs',
+  INVENTORY_MANAGE: 'inventory:manage',
+  INVENTORY_PURCHASE: 'inventory:purchase',
+  INVENTORY_MOVE: 'inventory:move',
+  INVENTORY_ADJUST: 'inventory:adjust',
+
   BACKUPS_CREATE: 'backups:create',
   BACKUPS_RESTORE: 'backups:restore',
 
@@ -404,6 +411,42 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     module: 'Comercialización',
     description:
       'Registrar y corregir el tipo de cambio diario del dólar (consultarlo no pide permiso)',
+  },
+
+  {
+    code: PERMISSIONS.INVENTORY_READ,
+    module: 'Inventario',
+    description:
+      'Ver el inventario de alimentos, medicamentos, herramientas y equipos: stock, compras, movimientos y avisos (los montos exigen además inventory:read-costs)',
+  },
+  {
+    code: PERMISSIONS.INVENTORY_READ_COSTS,
+    module: 'Inventario',
+    description:
+      'Ver los costos del inventario: precio de las compras, valor del stock y reporte de costos',
+  },
+  {
+    code: PERMISSIONS.INVENTORY_MANAGE,
+    module: 'Inventario',
+    description:
+      'Crear, editar, desactivar y eliminar artículos del inventario',
+  },
+  {
+    code: PERMISSIONS.INVENTORY_PURCHASE,
+    module: 'Inventario',
+    description:
+      'Registrar, corregir y eliminar compras (entradas de stock con su costo; exige además inventory:read-costs)',
+  },
+  {
+    code: PERMISSIONS.INVENTORY_MOVE,
+    module: 'Inventario',
+    description: 'Registrar y anular consumos de alimentos y medicamentos',
+  },
+  {
+    code: PERMISSIONS.INVENTORY_ADJUST,
+    module: 'Inventario',
+    description:
+      'Registrar y anular ajustes de conteo y bajas (pérdida, rotura, vencimiento), con motivo',
   },
 
   {

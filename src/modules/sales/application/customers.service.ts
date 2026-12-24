@@ -4,12 +4,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DomainError } from '@shared/domain/errors/domain.error';
-import { assertCommission } from '../domain/sale-rules';
 import { CustomerType } from '../domain/sales.enums';
 import {
   CustomerData,
   CustomerRepository,
-  SellerData,
+  SellerUser,
 } from '../infrastructure/persistence/customer.repository';
 import type {
   CreateCustomerDto,
@@ -147,79 +146,78 @@ export class CustomersService {
     return seller;
   }
 
+  /** Asigna un usuario del sistema como vendedor y le da el rol Vendedor. */
   async createSeller(
     actorId: string,
     dto: CreateSellerDto,
   ): Promise<SellerView> {
-    const data = this.sellerData(dto);
-    await this.assertSellerName(data.name, null);
-    await this.assertSellerUser(data.userId, null);
-    return this.getSeller(await this.repository.createSeller(data, actorId));
+    const user = await this.sellerUser(dto.userId, null);
+    return this.getSeller(
+      await this.repository.createSeller(
+        { userId: user.id, name: user.name, phone: user.phone, isActive: true },
+        actorId,
+      ),
+    );
   }
 
-  /** La comisión nueva vale para las ventas siguientes; las hechas no cambian. */
+  /** Cambia el usuario o lo activa/desactiva; las ventas hechas no cambian. */
   async updateSeller(
     actorId: string,
     id: string,
     dto: UpdateSellerDto,
   ): Promise<SellerView> {
-    const data = this.sellerData(dto, await this.getSeller(id));
-    await this.assertSellerName(data.name, id);
-    await this.assertSellerUser(data.userId, id);
-    await this.repository.updateSeller(id, data, actorId);
+    const current = await this.getSeller(id);
+    const userId = dto.userId ?? current.user?.id;
+    if (!userId) {
+      throw new DomainError(
+        'Este vendedor no tiene usuario: elija el usuario del sistema con el que vende',
+      );
+    }
+    const user =
+      userId === current.user?.id
+        ? await this.sellerUser(userId, id, false)
+        : await this.sellerUser(userId, id);
+    const isActive = dto.isActive ?? current.isActive;
+    if (isActive && !user.isActive) {
+      throw new DomainError(
+        `El usuario de ${user.name} está inactivo: actívelo antes de activar el vendedor`,
+      );
+    }
+    await this.repository.updateSeller(
+      id,
+      { userId, name: user.name, phone: user.phone, isActive },
+      current.user?.id ?? null,
+      actorId,
+    );
     return this.getSeller(id);
   }
 
   async removeSeller(actorId: string, id: string): Promise<void> {
-    await this.getSeller(id);
+    const seller = await this.getSeller(id);
     const sales = await this.repository.countSellerSales(id);
     if (sales > 0) {
       throw new ConflictException(
         `No se puede eliminar el vendedor: tiene ${sales} venta(s). Desactívelo para que no aparezca en las ventas nuevas.`,
       );
     }
-    await this.repository.softDelete('sellers', id, actorId);
+    await this.repository.removeSeller(id, seller.user?.id ?? null, actorId);
   }
 
-  private sellerData(dto: UpdateSellerDto, current?: SellerView): SellerData {
-    const data: SellerData = {
-      name: requiredName(dto.name ?? current?.name ?? ''),
-      phone: pick(dto.phone, current?.phone ?? null),
-      commissionType: (dto.commissionType ?? current?.commissionType)!,
-      commissionValue: (dto.commissionValue ?? current?.commissionValue)!,
-      isActive: dto.isActive ?? current?.isActive ?? true,
-      userId:
-        dto.userId === undefined ? (current?.user?.id ?? null) : dto.userId,
-    };
-    assertCommission({
-      type: data.commissionType,
-      value: data.commissionValue,
-    });
-    return data;
-  }
-
-  private async assertSellerUser(
-    userId: string | null,
+  /** El usuario existe, no es vendedor de otro y (si se pide) está activo. */
+  private async sellerUser(
+    userId: string,
     excludeId: string | null,
-  ): Promise<void> {
-    if (!userId) return;
-    if (!(await this.repository.userExists(userId))) {
-      throw new NotFoundException('Usuario no encontrado');
+    mustBeActive = true,
+  ): Promise<SellerUser> {
+    const user = await this.repository.findSellerUser(userId);
+    if (!user) throw new NotFoundException('Usuario no encontrado');
+    if (mustBeActive && !user.isActive) {
+      throw new DomainError(`El usuario de ${user.name} está inactivo`);
     }
     const other = await this.repository.sellerUsingUser(userId, excludeId);
     if (other) {
-      throw new ConflictException(
-        `Ese usuario ya está vinculado al vendedor ${other}`,
-      );
+      throw new ConflictException(`${user.name} ya es vendedor`);
     }
-  }
-
-  private async assertSellerName(
-    name: string,
-    excludeId: string | null,
-  ): Promise<void> {
-    if (await this.repository.sellerNameExists(name, excludeId)) {
-      throw new ConflictException('Ya existe un vendedor con ese nombre');
-    }
+    return user;
   }
 }

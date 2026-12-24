@@ -142,6 +142,7 @@ const SALE_FROM = `
   FROM sales s
   JOIN customers c ON c.id = s.customer_id
   LEFT JOIN sellers v ON v.id = s.seller_id
+  LEFT JOIN users vu ON vu.id = v.user_id AND vu.deleted_at IS NULL
   CROSS JOIN LATERAL (SELECT COUNT(*) FILTER (WHERE return_id IS NULL)::int AS animals, SUM(price) AS subtotal
                         FROM sale_lines WHERE sale_id = s.id) t
   CROSS JOIN LATERAL (SELECT COALESCE(SUM(credit_amount), 0) AS returned,
@@ -166,7 +167,8 @@ const OVERDUE = `(s.cancelled_at IS NULL AND (
 const SALE_COLUMNS = `
   s.id, s.number, s.channel, s.event_name AS "eventName",
   json_build_object('id', c.id, 'name', c.name) AS customer,
-  CASE WHEN v.id IS NOT NULL THEN json_build_object('id', v.id, 'name', v.name) END AS seller,
+  CASE WHEN v.id IS NOT NULL THEN json_build_object('id', v.id,
+    'name', COALESCE(NULLIF(concat_ws(' ', vu.first_name, vu.paternal_last_name, vu.maternal_last_name), ''), v.name)) END AS seller,
   v.user_id AS "sellerUserId",
   s.sold_on::text AS "soldOn", s.due_on::text AS "dueOn", s.notes,
   t.animals, s.currency, s.exchange_rate::float8 AS "exchangeRate", t.subtotal::float8 AS subtotal,

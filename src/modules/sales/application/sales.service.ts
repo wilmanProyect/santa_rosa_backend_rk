@@ -28,6 +28,7 @@ import { ExchangeRatesService } from '@modules/exchange-rates/application/exchan
 import { Currency, convert } from '@modules/exchange-rates/domain/currency';
 import {
   assertChannel,
+  DEFAULT_COMMISSION,
   assertCommission,
   balanceOf,
   collectionStatus,
@@ -433,7 +434,7 @@ export class SalesService {
     }
 
     // Comisión de cada animal: la indicada, la de la venta, la de su oferta o
-    // la del vendedor; sobre su precio en Bs con su parte del descuento.
+    // el 10 %; sobre su precio en Bs con su parte del descuento.
     const seller = sellerId ? await this.activeSeller(sellerId) : null;
     if (!seller && customCommission) {
       throw new DomainError('Para indicar la comisión, elija el vendedor');
@@ -442,12 +443,8 @@ export class SalesService {
     const commissions: (LineCommission | null)[] = dto.lines.map((line, i) => {
       if (!seller) return null;
       const offer = animals.get(line.animalId)!.offerCommission;
-      const rule = line.commission ??
-        dto.commission ??
-        offer ?? {
-          type: seller.commissionType,
-          value: seller.commissionValue,
-        };
+      const rule =
+        line.commission ?? dto.commission ?? offer ?? DEFAULT_COMMISSION;
       return lineCommission(rule, saleToBs(nets[i], sale));
     });
 
@@ -480,8 +477,8 @@ export class SalesService {
         notes: cleanText(dto.notes),
         seller: seller && {
           id: seller.id,
-          commissionType: dto.commission?.type ?? seller.commissionType,
-          commissionValue: dto.commission?.value ?? seller.commissionValue,
+          commissionType: (dto.commission ?? DEFAULT_COMMISSION).type,
+          commissionValue: (dto.commission ?? DEFAULT_COMMISSION).value,
           commissionAmount: sumAmounts(commissions.map((c) => c!.amount)),
         },
         lines,

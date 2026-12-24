@@ -72,6 +72,10 @@ export enum InstallmentFrequency {
   WEEKLY = 'WEEKLY',
   BIWEEKLY = 'BIWEEKLY',
   MONTHLY = 'MONTHLY',
+  /** Cada 3 meses. */
+  QUARTERLY = 'QUARTERLY',
+  /** Cada 6 meses. */
+  SEMIANNUAL = 'SEMIANNUAL',
 }
 
 /** Estado de una cuota. Se calcula con los pagos; no se guarda. */

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { UUID } from '@shared/domain/value-objects/uuid.vo';
 import { Paginated, PaginationParams } from '@shared/domain/paginated';
 import type { CustomerView, SellerView } from '../../application/sales.views';
@@ -8,19 +8,33 @@ import type { CustomerType } from '../../domain/sales.enums';
 import { SqlConditions } from './sql-conditions';
 
 export type CustomerData = Omit<CustomerView, 'id' | 'createdAt' | 'updatedAt'>;
-export type SellerData = Omit<SellerView, 'id' | 'user'> & {
-  userId: string | null;
-};
+/** Lo que se guarda del vendedor: el nombre y el teléfono se copian del usuario. */
+export interface SellerData {
+  userId: string;
+  name: string;
+  phone: string | null;
+  isActive: boolean;
+}
+
+/** Usuario que se puede asignar como vendedor. */
+export interface SellerUser {
+  id: string;
+  name: string;
+  phone: string | null;
+  isActive: boolean;
+}
+
+const USER_NAME = `concat_ws(' ', u.first_name, u.paternal_last_name, u.maternal_last_name)`;
 
 const CUSTOMER_COLUMNS = `c.id, c.type, c.name, c.document_type AS "documentType",
   c.document_number AS "documentNumber", c.contact_name AS "contactName", c.phone, c.email,
   c.locality, c.notes, c.created_at AS "createdAt", c.updated_at AS "updatedAt"`;
 
-const SELLER_COLUMNS = `sl.id, sl.name, sl.phone, sl.commission_type AS "commissionType",
-  sl.commission_value::float8 AS "commissionValue", sl.is_active AS "isActive",
+// El nombre y el teléfono se leen del usuario: si se corrigen ahí, cambian aquí.
+const SELLER_COLUMNS = `sl.id, COALESCE(NULLIF(${USER_NAME}, ''), sl.name) AS name,
+  COALESCE(u.phone, sl.phone) AS phone, sl.is_active AS "isActive",
   CASE WHEN u.id IS NOT NULL THEN json_build_object(
-    'id', u.id, 'username', u.username,
-    'name', concat_ws(' ', u.first_name, u.paternal_last_name, u.maternal_last_name)) END AS "user"`;
+    'id', u.id, 'username', u.username, 'name', ${USER_NAME}) END AS "user"`;
 const SELLER_FROM = `sellers sl LEFT JOIN users u ON u.id = sl.user_id AND u.deleted_at IS NULL`;
 
 /** Clientes y vendedores. */
@@ -135,7 +149,7 @@ export class CustomerRepository {
       .add('sl.deleted_at IS NULL')
       .equals('sl.is_active', isActive);
     return this.db.query<SellerView[]>(
-      `SELECT ${SELLER_COLUMNS} FROM ${SELLER_FROM} ${where.toString()} ORDER BY sl.name`,
+      `SELECT ${SELLER_COLUMNS} FROM ${SELLER_FROM} ${where.toString()} ORDER BY name`,
       where.params,
     );
   }
@@ -171,48 +185,69 @@ export class CustomerRepository {
     return rows[0]?.name ?? null;
   }
 
-  async userExists(userId: string): Promise<boolean> {
-    const rows = await this.db.query<unknown[]>(
-      `SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL`,
+  /** Usuario (no eliminado) para asignarlo como vendedor. */
+  async findSellerUser(userId: string): Promise<SellerUser | null> {
+    const rows = await this.db.query<SellerUser[]>(
+      `SELECT u.id, ${USER_NAME} AS name, u.phone, u.status = 'ACTIVE' AS "isActive"
+         FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL`,
       [userId],
     );
-    return rows.length > 0;
+    return rows[0] ?? null;
   }
 
-  async sellerNameExists(
-    name: string,
-    excludeId: string | null,
-  ): Promise<boolean> {
-    const rows = await this.db.query<unknown[]>(
-      `SELECT 1 FROM sellers
-        WHERE deleted_at IS NULL AND lower(name) = lower($1) AND ($2::uuid IS NULL OR id <> $2)`,
-      [name, excludeId],
-    );
-    return rows.length > 0;
-  }
-
+  /**
+   * Crea el vendedor y le da el rol Vendedor a su usuario, todo junto.
+   */
   async createSeller(data: SellerData, actorId: string): Promise<string> {
     const id = new UUID().getValue();
-    await this.db.query(
-      `INSERT INTO sellers (id, name, phone, commission_type, commission_value, is_active, user_id, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)`,
-      [id, ...sellerValues(data), actorId],
-    );
+    await this.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO sellers (id, name, phone, is_active, user_id, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $6)`,
+        [id, data.name, data.phone, data.isActive, data.userId, actorId],
+      );
+      if (data.isActive) await setSellerRole(tx, data.userId, true);
+    });
     return id;
   }
 
+  /**
+   * Guarda el vendedor y ajusta el rol Vendedor: lo tiene el usuario de un
+   * vendedor activo; lo pierde el usuario anterior o el de uno desactivado.
+   */
   async updateSeller(
     id: string,
     data: SellerData,
+    previousUserId: string | null,
     actorId: string,
   ): Promise<void> {
-    await this.db.query(
-      `UPDATE sellers
-          SET name = $2, phone = $3, commission_type = $4, commission_value = $5, is_active = $6,
-              user_id = $7, updated_by = $8, updated_at = now()
-        WHERE id = $1`,
-      [id, ...sellerValues(data), actorId],
-    );
+    await this.db.transaction(async (tx) => {
+      await tx.query(
+        `UPDATE sellers
+            SET name = $2, phone = $3, is_active = $4, user_id = $5, updated_by = $6, updated_at = now()
+          WHERE id = $1`,
+        [id, data.name, data.phone, data.isActive, data.userId, actorId],
+      );
+      if (previousUserId && previousUserId !== data.userId) {
+        await setSellerRole(tx, previousUserId, false);
+      }
+      await setSellerRole(tx, data.userId, data.isActive);
+    });
+  }
+
+  /** Elimina el vendedor (sin ventas) y su usuario pierde el rol Vendedor. */
+  async removeSeller(
+    id: string,
+    userId: string | null,
+    actorId: string,
+  ): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.query(
+        `UPDATE sellers SET deleted_at = now(), updated_at = now(), updated_by = $2 WHERE id = $1`,
+        [id, actorId],
+      );
+      if (userId) await setSellerRole(tx, userId, false);
+    });
   }
 
   async countSellerSales(id: string): Promise<number> {
@@ -236,11 +271,20 @@ const customerValues = (d: CustomerData) => [
   d.notes,
 ];
 
-const sellerValues = (d: SellerData) => [
-  d.name,
-  d.phone,
-  d.commissionType,
-  d.commissionValue,
-  d.isActive,
-  d.userId,
-];
+/** Da o quita el rol Vendedor (si existe) al usuario. */
+async function setSellerRole(
+  tx: EntityManager,
+  userId: string,
+  grant: boolean,
+): Promise<void> {
+  await tx.query(
+    grant
+      ? `INSERT INTO user_roles (user_id, role_id)
+         SELECT $1, id FROM roles WHERE lower(name) = 'vendedor' AND deleted_at IS NULL
+         ON CONFLICT DO NOTHING`
+      : `DELETE FROM user_roles
+          WHERE user_id = $1
+            AND role_id IN (SELECT id FROM roles WHERE lower(name) = 'vendedor')`,
+    [userId],
+  );
+}

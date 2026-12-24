@@ -53,10 +53,8 @@ export interface SellerView {
   id: string;
   name: string;
   phone: string | null;
-  commissionType: CommissionType;
-  commissionValue: number;
   isActive: boolean;
-  /** Usuario con el que vende; nulo si las ventas las carga otro. */
+  /** Usuario con el que vende; nulo solo en vendedores antiguos sin usuario. */
   user: { id: string; username: string; name: string } | null;
 }
 

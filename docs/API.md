@@ -234,9 +234,9 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `PATCH` | [`/customers/:id`](#clientes-customers) | `customers:manage` |
 | `DELETE` | [`/customers/:id`](#clientes-customers) | `customers:manage` |
 | `GET` | [`/sellers`](#vendedores-sellers) | `sales:read` |
-| `POST` | [`/sellers`](#vendedores-sellers) | `sales:commissions` |
-| `PATCH` | [`/sellers/:id`](#vendedores-sellers) | `sales:commissions` |
-| `DELETE` | [`/sellers/:id`](#vendedores-sellers) | `sales:commissions` |
+| `POST` | [`/sellers`](#vendedores-sellers) | `sales:commissions` + `users:assign-roles` |
+| `PATCH` | [`/sellers/:id`](#vendedores-sellers) | `sales:commissions` + `users:assign-roles` |
+| `DELETE` | [`/sellers/:id`](#vendedores-sellers) | `sales:commissions` + `users:assign-roles` |
 | `GET` | [`/sale-offers`](#get-sale-offers) | `sales:read` |
 | `GET` | [`/sale-offers/catalog.pdf`](#get-sale-offerscatalogpdf) | `sales:read` (con precios, + `animals:read-price`) |
 | `GET` | [`/sale-offers/:id`](#get-sale-offers) | `sales:read` |
@@ -2591,7 +2591,7 @@ Clientes, vendedores, animales en oferta, reservas, ventas con sus pagos y comis
 - **Si el animal sale por otro motivo** (muerte, faena, venta manual...) o se elimina, su oferta y su reserva se cierran solas. No se reabren al corregir la salida.
 - **Montos y permisos.** Sin `animals:read-price`, las respuestas **omiten** los montos (`listPrice`, `listPriceBs`, `price`, `amount`, `appliedAmount`, `amounts`) y los endpoints que los escriben o los informan responden `403`. La comisión (`commission`) exige además `sales:commissions`.
 - **No es factura fiscal:** el recibo es un comprobante interno.
-- **Cada vendedor vende con su usuario.** El administrador crea el usuario, le da el rol **Vendedor** (lo crea la migración) y lo vincula a un [vendedor](#vendedores-sellers) con `userId`. Sus ventas quedan siempre a su nombre y su comisión se calcula sola.
+- **Cada vendedor vende con su usuario.** El administrador asigna un usuario del sistema como [vendedor](#vendedores-sellers) (`POST /sellers` con `userId`) y la API le da el rol **Vendedor**. Sus ventas quedan siempre a su nombre y su comisión se calcula sola.
 - **Qué ve cada uno.** Sin `sales:read-all`, un usuario ve **solo sus ventas**: las de su vendedor y las que registró él. Una venta ajena responde `404`. Los clientes, las ofertas y las reservas los ven todos.
 - **20 minutos para corregir.** Una venta o un pago se puede editar o anular solo por **quien lo registró** y durante **20 minutos**. Después (o si es de otro) hace falta `sales:override`; si no, `403` con el motivo. Las respuestas traen `canModify` (venta) y `canVoid` (pago) para mostrar u ocultar los botones.
 
@@ -2662,21 +2662,21 @@ Bolivianos por 1 dólar, uno por día. Es único para todo el sistema.
 
 | Método | Permiso | Descripción |
 | --- | --- | --- |
-| `GET /sellers` | `sales:read` | Lista (sin paginar). Filtro `isActive`. `commissionType` y `commissionValue` solo con `sales:commissions`. Cada vendedor trae `user`: `{ id, username, name }` del usuario vinculado, o `null`. |
-| `POST /sellers` | `sales:commissions` | `name` **\*** (único), `phone`, `commissionType` **\***, `commissionValue` **\*** y `userId` (usuario con el que vende). |
-| `PATCH /sellers/:id` | `sales:commissions` | Los mismos campos, más `isActive` (`false`: no se puede usar en ventas nuevas). `userId: null` lo desvincula. |
-| `DELETE /sellers/:id` | `sales:commissions` | `204`. `409` si tiene ventas: desactívelo. |
+| `GET /sellers` | `sales:read` | Lista (sin paginar). Filtro `isActive`. Cada vendedor: `{ id, name, phone, isActive, user }`; `name` y `phone` son los de su usuario, y `user` es `{ id, username, name }` (`null` solo en vendedores antiguos sin usuario). |
+| `POST /sellers` | `sales:commissions` + `users:assign-roles` | `{ "userId": "..." }` **\***: asigna un usuario del sistema como vendedor. Su usuario **recibe el rol Vendedor** (los accesos para vender). |
+| `PATCH /sellers/:id` | `sales:commissions` + `users:assign-roles` | `userId` (otro usuario: el anterior pierde el rol Vendedor) e `isActive` (`false`: no se usa en ventas nuevas y su usuario pierde el rol; `true` se lo devuelve). |
+| `DELETE /sellers/:id` | `sales:commissions` + `users:assign-roles` | `204`, y su usuario pierde el rol Vendedor. `409` si tiene ventas: desactívelo. |
 
-`userId`: `404` si el usuario no existe; `409` si ya está vinculado a otro vendedor. Un usuario es vendedor de un solo vendedor, y viceversa.
+Los datos personales (nombre, CI, teléfono) se cargan en el [usuario](#usuarios); el vendedor no tiene datos ni comisión propios. `userId`: `404` si el usuario no existe; `400` si está inactivo; `409` si ya es vendedor. `commissionType`, `commissionValue`, `name` o `phone` en el cuerpo responden `400`.
 
-**Comisión por animal.** `commissionType`: `PERCENT` (porcentaje del precio del animal, ya con su parte del descuento; 0 a 100) o `FIXED` (monto fijo en Bs **por animal**). Es la comisión por defecto del vendedor (10 % en la cabaña). Para cada animal de una venta se toma, en este orden:
+**Comisión por animal.** `commissionType`: `PERCENT` (porcentaje del precio del animal, ya con su parte del descuento; 0 a 100) o `FIXED` (monto fijo en Bs **por animal**). Se fija en la [oferta](#post-sale-offers), por animal o por lote, o al vender. Para cada animal de una venta se toma, en este orden:
 
 1. la indicada para ese animal en la venta (`lines[].commission`);
 2. la indicada para toda la venta (`commission`);
 3. la de su [oferta](#post-sale-offers) (fijada por animal o por lote);
-4. la del vendedor.
+4. si no hay ninguna, **10 %**.
 
-El monto está siempre en Bs, también en las ventas en dólares, y **queda fijo al registrar la venta**: cambiar la del vendedor o la de la oferta solo afecta a las siguientes. La comisión de la venta es la suma de la de sus animales. Si un animal se [devuelve](#devoluciones), su comisión pasa a 0.
+El monto está siempre en Bs, también en las ventas en dólares, y **queda fijo al registrar la venta**: cambiar la de la oferta solo afecta a las siguientes. La comisión de la venta es la suma de la de sus animales. Si un animal se [devuelve](#devoluciones), su comisión pasa a 0.
 
 ### `GET /sale-offers`
 
@@ -2722,7 +2722,7 @@ El monto está siempre en Bs, también en las ventas en dólares, y **queda fijo
 }
 ```
 
-`commission` (de cada animal o del lote; la del animal gana) es la comisión del vendedor cuando ese animal se venda: `type` `PERCENT` (0 a 100) o `FIXED` (Bs). Fijarla exige `sales:commissions` (`403`). Sin comisión, se usa la del vendedor. La oferta la devuelve en `commission` (`{ type, value }` o `null`), solo con `sales:commissions` y `animals:read-price`.
+`commission` (de cada animal o del lote; la del animal gana) es la comisión del vendedor cuando ese animal se venda: `type` `PERCENT` (0 a 100) o `FIXED` (Bs). Fijarla exige `sales:commissions` (`403`). Sin comisión, se usa el 10 %. La oferta la devuelve en `commission` (`{ type, value }` o `null`), solo con `sales:commissions` y `animals:read-price`.
 
 Sin `listPrice` se usa el [precio del animal](#precio-del-animal); si no tiene, `400`. Sin `currency` ni `listPrice`, la oferta queda en la moneda del precio del animal. Si se pide otra moneda, el precio del animal se convierte con el último tipo de cambio (`400` si no hay ninguno: envíe `listPrice`). Con `listPrice` y sin `currency`, la oferta va en Bs. El precio de lista no cambia el del animal. `409` si alguno ya está en oferta o ya no está en la cabaña; `400` si es externo. **201:** las ofertas creadas.
 
@@ -2887,7 +2887,7 @@ Sin `animals:read-price` se omiten `price`, `commission`, `amount`, `appliedAmou
 | `lines` **\*** | array | 1 a 200 animales, sin repetir. Sin `price` se usa el de su oferta y, si no está en oferta, el precio del animal, convertidos a la moneda de la venta; si no hay ninguno, `400`. |
 | `channel` | enum | `DIRECT` (por defecto) \| `FAIR` \| `AUCTION`. |
 | `eventName` | string | **Obligatorio** en feria o remate; en venta directa no se envía. |
-| `sellerId` | UUID | Vendedor activo; define la comisión. Si el usuario es un vendedor, la venta queda a su nombre: puede omitirlo, y otro vendedor responde `403` (salvo con `sales:override`). |
+| `sellerId` | UUID | Vendedor activo; la comisión queda a su nombre. Si el usuario es un vendedor, la venta queda a su nombre: puede omitirlo, y otro vendedor responde `403` (salvo con `sales:override`). |
 | `soldOn` | `YYYY-MM-DD` | Por defecto hoy. No futura, ni anterior al nacimiento o ingreso de los animales. |
 | `discount` | number | Sobre el subtotal, en la moneda de la venta; menor que el subtotal. Sin límite. |
 | `notes` | string | Máx. 1000. |
@@ -2908,7 +2908,7 @@ Una venta con `paymentPlan` es **a crédito**. Necesita un pago inicial (`paymen
 
 | Campo | Tipo | Reglas |
 | --- | --- | --- |
-| `count` + `frequency` | int + enum | Cuotas iguales: `count` de 1 a 120; `frequency` `WEEKLY` \| `BIWEEKLY` \| `MONTHLY`. La primera vence un período después de `soldOn`, o en `firstDueOn`. Los centavos que sobran van a las primeras. |
+| `count` + `frequency` | int + enum | Cuotas iguales: `count` de 1 a 120; `frequency` `WEEKLY` (semanal) \| `BIWEEKLY` (quincenal) \| `MONTHLY` (mensual) \| `QUARTERLY` (trimestral) \| `SEMIANNUAL` (semestral). La primera vence un período después de `soldOn`, o en `firstDueOn`. Los centavos que sobran van a las primeras. |
 | `firstDueOn` | `YYYY-MM-DD` | Opcional, con `count`: vencimiento de la primera cuota. |
 | `installments` | array | En lugar de `count`: cuotas escritas a mano, `[{ "dueOn": "2027-01-21", "amount": 550 }]`. Cada una vence después de la anterior (y de la venta) y tienen que sumar lo financiado más el interés (`400` con lo que suman y lo que deben sumar). |
 | `interestPercent` | number | Opcional, 0 a 100. Interés simple sobre lo financiado, **una sola vez**: se suma a las cuotas. Va en `amounts.interest`. |

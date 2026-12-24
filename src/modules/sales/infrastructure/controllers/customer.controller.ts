@@ -24,7 +24,6 @@ import { CurrentUser } from '@modules/auth/infrastructure/decorators/current-use
 import type { AuthenticatedUser } from '@modules/auth/domain/authenticated-user';
 import { CustomersService } from '../../application/customers.service';
 import { SalesService } from '../../application/sales.service';
-import type { SellerView } from '../../application/sales.views';
 import { pdfFile } from './offer.controller';
 import {
   CreateCustomerDto,
@@ -118,19 +117,21 @@ export class SellerController {
   @Get()
   @RequirePermissions(PERMISSIONS.SALES_READ)
   @ApiOperation({
-    summary: 'Listar vendedores (su comisión, solo con sales:commissions)',
+    summary: 'Listar vendedores (nombre y teléfono, los de su usuario)',
   })
-  async findAll(
-    @CurrentUser() actor: AuthenticatedUser,
-    @Query() query: ListSellersQueryDto,
-  ) {
-    const sellers = await this.service.listSellers(query.isActive);
-    return sellers.map((s) => presentSeller(s, actor));
+  findAll(@Query() query: ListSellersQueryDto) {
+    return this.service.listSellers(query.isActive);
   }
 
   @Post()
-  @RequirePermissions(PERMISSIONS.SALES_COMMISSIONS)
-  @ApiOperation({ summary: 'Crear un vendedor con su comisión' })
+  @RequirePermissions(
+    PERMISSIONS.SALES_COMMISSIONS,
+    PERMISSIONS.USERS_ASSIGN_ROLES,
+  )
+  @ApiOperation({
+    summary:
+      'Asignar un usuario del sistema como vendedor (recibe el rol Vendedor)',
+  })
   create(
     @CurrentUser() actor: AuthenticatedUser,
     @Body() dto: CreateSellerDto,
@@ -139,9 +140,13 @@ export class SellerController {
   }
 
   @Patch(':id')
-  @RequirePermissions(PERMISSIONS.SALES_COMMISSIONS)
+  @RequirePermissions(
+    PERMISSIONS.SALES_COMMISSIONS,
+    PERMISSIONS.USERS_ASSIGN_ROLES,
+  )
   @ApiOperation({
-    summary: 'Editar o desactivar un vendedor (no cambia las ventas hechas)',
+    summary:
+      'Cambiar el usuario o desactivar un vendedor (ajusta el rol Vendedor; no cambia las ventas hechas)',
   })
   update(
     @CurrentUser() actor: AuthenticatedUser,
@@ -153,21 +158,18 @@ export class SellerController {
 
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(PERMISSIONS.SALES_COMMISSIONS)
-  @ApiOperation({ summary: 'Eliminar un vendedor sin ventas' })
+  @RequirePermissions(
+    PERMISSIONS.SALES_COMMISSIONS,
+    PERMISSIONS.USERS_ASSIGN_ROLES,
+  )
+  @ApiOperation({
+    summary:
+      'Eliminar un vendedor sin ventas (su usuario pierde el rol Vendedor)',
+  })
   remove(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.service.removeSeller(actor.id, id);
   }
-}
-
-function presentSeller(
-  { commissionType, commissionValue, ...seller }: SellerView,
-  actor: AuthenticatedUser,
-) {
-  return actor.permissions.includes(PERMISSIONS.SALES_COMMISSIONS)
-    ? { ...seller, commissionType, commissionValue }
-    : seller;
 }

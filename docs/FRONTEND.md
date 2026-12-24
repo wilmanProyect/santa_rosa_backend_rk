@@ -1223,6 +1223,8 @@ export const INSTALLMENT_FREQUENCY_LABEL: Record<InstallmentFrequency, string> =
   WEEKLY: 'Semanal',
   BIWEEKLY: 'Quincenal',
   MONTHLY: 'Mensual',
+  QUARTERLY: 'Trimestral',
+  SEMIANNUAL: 'Semestral',
 };
 
 export const INSTALLMENT_STATUS_LABEL: Record<InstallmentStatus, string> = {
@@ -2817,7 +2819,7 @@ Clientes, animales en oferta, reservas, ventas, pagos y comisiones. Detalle en [
 - **Oferta:** animal publicado con un precio de lista. **Reserva:** animal apartado para un cliente hasta una fecha. Son independientes: se puede reservar o vender un animal que no está en oferta.
 - **Venta:** número correlativo, cliente, canal (directa, feria, remate), animales con su precio y descuento. No se edita (salvo plazo y notas) ni se borra: se **anula** con motivo.
 - **Cobro:** la venta recibe uno o varios pagos, cada uno con su recibo. El estado de cobro lo calcula la API.
-- **Comisión:** queda fija en la venta según el vendedor elegido. Siempre en Bs.
+- **Comisión:** se fija en la oferta (por animal o por lote) o al vender; si no hay, 10 %. Queda fija en la venta. Siempre en Bs.
 - **Moneda:** una oferta, una venta y un pago pueden estar en Bs (`BOB`) o en dólares (`USD`). Nunca escriba "Bs" fijo delante de un monto: use `currency` (ver [23.7](#237-dólares-y-tipo-de-cambio)).
 - **Montos opcionales:** sin `animals:read-price` la API **no envía** `amounts`, `price`, `listPrice` ni `amount`. Trátelos como opcionales y oculte la columna, no muestre 0.
 
@@ -2835,7 +2837,7 @@ export type ReservationStatus = 'ACTIVE' | 'FULFILLED' | 'CANCELLED' | 'EXPIRED'
 export type OfferCloseReason = 'WITHDRAWN' | 'SOLD' | 'EXITED';
 export type Currency = 'BOB' | 'USD';
 export type PaymentKind = 'PAYMENT' | 'REFUND';
-export type InstallmentFrequency = 'WEEKLY' | 'BIWEEKLY' | 'MONTHLY';
+export type InstallmentFrequency = 'WEEKLY' | 'BIWEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'SEMIANNUAL';
 export type InstallmentStatus = 'PENDING' | 'PARTIAL' | 'PAID' | 'OVERDUE' | 'CANCELLED';
 export interface Commission { type: CommissionType; value: number }
 
@@ -2890,12 +2892,10 @@ export interface CustomerDetail extends Customer {
 
 export interface Seller {
   id: Uuid;
-  name: string;
-  phone: string | null;
+  name: string; // el del usuario
+  phone: string | null; // el del usuario
   isActive: boolean;
-  commissionType?: CommissionType; // solo con sales:commissions
-  commissionValue?: number;
-  user: { id: Uuid; username: string; name: string } | null; // usuario con el que vende
+  user: { id: Uuid; username: string; name: string } | null; // null solo en vendedores antiguos
 }
 
 export interface SaleOffer {
@@ -3210,7 +3210,7 @@ export function convert(amount: number, from: Currency, to: Currency, rate: numb
 
 Reglas completas en [API.md › Comercialización](API.md#comercialización).
 
-**Vendedores con usuario.** En el alta o edición del vendedor, un selector de usuario (`userId`). El usuario necesita el rol **Vendedor**, que crea la migración: ve sus ventas, cobra y registra devoluciones, pero no ve las de los demás ni el reporte. En la lista de vendedores, muestre `user.username`.
+**Vendedores = usuarios.** "Agregar vendedor" solo pide elegir un usuario del sistema (`POST /sellers` con `userId`; los datos personales están en el usuario). La API le da el rol **Vendedor**: ve sus ventas, cobra y registra devoluciones, pero no ve las de los demás ni el reporte. Desactivar o eliminar el vendedor le quita el rol. Exige `sales:commissions` + `users:assign-roles`. El vendedor no tiene comisión: no la pida en este formulario. En la lista, muestre nombre, teléfono y `user.username`.
 
 - Si el usuario logueado es un vendedor, en Nueva venta muestre su nombre fijo en lugar del selector (la API lo pone sola). Detéctelo con `GET /sellers`: el vendedor cuyo `user.id` es el del usuario.
 - Sin `sales:read-all` la API filtra sola: no hace falta filtrar en el frontend. Oculte el menú **Reporte de ventas**.
@@ -3251,10 +3251,10 @@ Reglas completas en [API.md › Comercialización](API.md#comercialización).
 4. Si el saldo queda **negativo** ("Saldo a favor del cliente: Bs 900,00"), ofrezca **"Devolver dinero"**: `POST /sales/:id/refunds`, con monto por defecto el saldo a favor. El pago aparece como "Devolución de dinero" y su recibo sale como DEVOLUCIÓN.
 5. Una venta con devoluciones no se puede anular (`409`).
 
-**Comisión por animal.** Por defecto, la del vendedor (10 %). Con `sales:commissions`:
+**Comisión por animal.** Se fija en la oferta; por defecto, 10 %. Con `sales:commissions`:
 
 - **Poner en oferta:** comisión del lote (para todos) y, por animal, una propia. Al editar la oferta, cambiarla o quitarla.
-- **Nueva venta:** comisión para toda la venta o por animal. Muestre la que va a usar cada animal (la de la venta, la de su oferta o la del vendedor) y el total en Bs.
+- **Nueva venta:** comisión para toda la venta o por animal. Muestre la que va a usar cada animal (la de la venta, la de su oferta o el 10 %) y el total en Bs.
 - **Ficha de la venta:** columna "Comisión" por animal.
 - `FIXED` es un monto en Bs **por animal**, no por venta.
 

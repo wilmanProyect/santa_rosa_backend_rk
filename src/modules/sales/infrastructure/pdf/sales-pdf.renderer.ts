@@ -279,15 +279,14 @@ function writeReceipt(doc: Doc, data: ReceiptData): void {
     align: 'center',
   });
 
-  const document =
-    customer.documentType && customer.documentNumber
-      ? ` (${DOCUMENT_LABEL[customer.documentType]} ${customer.documentNumber})`
-      : '';
+  // CI (o NIT) en su propia línea; si el cliente no lo tiene, queda en blanco.
+  const documentLabel = `${DOCUMENT_LABEL[customer.documentType ?? CustomerDocumentType.CI]}:`;
   const animals = lines
     .map(({ animal }) => [animal.earTag, animal.name].filter(Boolean).join(' '))
     .join(', ');
   const rows: [string, string, number][] = [
-    [refund ? 'Entregué a:' : 'Recibí de:', `${customer.name}${document}`, 14],
+    [refund ? 'Entregué a:' : 'Recibí de:', customer.name, 14],
+    [documentLabel, customer.documentNumber ?? '', 14],
     ['La suma de:', amountInWords(payment.amount, payment.currency), 28],
     [
       'Por concepto de:',
@@ -306,11 +305,11 @@ function writeReceipt(doc: Doc, data: ReceiptData): void {
   ];
   let y = 104;
   rows.forEach(([label, value, height], i) => {
-    // Las dos primeras líneas comparten el alto con el recuadro del monto.
-    const valueWidth = i === 0 ? inner - 100 - 162 : inner - 100;
+    // El nombre y el CI quedan al lado del recuadro del monto.
+    const valueWidth = i <= 1 ? inner - 100 - 162 : inner - 100;
     text(doc, label, MARGIN, y, { size: 11, bold: true });
     text(doc, value, MARGIN + 100, y, { size: 11, width: valueWidth, height });
-    y += i === 0 ? 38 : height + 8;
+    y += i === 0 ? 18 : i === 1 ? 20 : height + 8;
   });
 
   // Estado de cuenta de la venta

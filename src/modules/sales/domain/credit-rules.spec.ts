@@ -83,6 +83,26 @@ describe('credit-rules', () => {
     });
   });
 
+  it('cuotas trimestrales y semestrales', () => {
+    const due = (frequency: InstallmentFrequency) =>
+      buildPlan(
+        { count: 3, frequency },
+        900,
+        '2026-08-31',
+        BOB,
+      ).installments.map((i) => i.dueOn);
+    expect(due(InstallmentFrequency.QUARTERLY)).toEqual([
+      '2026-11-30',
+      '2027-02-28',
+      '2027-05-31',
+    ]);
+    expect(due(InstallmentFrequency.SEMIANNUAL)).toEqual([
+      '2027-02-28',
+      '2027-08-31',
+      '2028-02-29',
+    ]);
+  });
+
   it('las cuotas se cubren en orden', () => {
     const rows = [
       { id: 'a', number: 0, dueOn: '2026-01-10', amount: 500, lateFee: 0 },

@@ -58,6 +58,15 @@ export interface Commission {
   value: number;
 }
 
+/**
+ * Comisión de un animal sin comisión en su oferta ni al vender: 10 % de su
+ * precio (con su parte del descuento).
+ */
+export const DEFAULT_COMMISSION: Commission = {
+  type: CommissionType.PERCENT,
+  value: 10,
+};
+
 export function assertCommission({ type, value }: Commission): void {
   if (!Number.isFinite(value) || value < 0) {
     throw new DomainError('La comisión no puede ser negativa');

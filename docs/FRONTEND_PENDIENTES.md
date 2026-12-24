@@ -265,6 +265,11 @@ Botón **"Estado de cuenta"** en la ficha de la venta (`GET /sales/:id/statement
 - Un pago anulado no aparece en los movimientos.
 - En el del cliente, los saldos en Bs y en dólares salen por separado.
 
+### 3.4 Vendedores = usuarios y plazos trimestral y semestral — Implementada (falta probarla en el navegador)
+
+- "Asignar vendedor" solo pide el usuario del sistema; la API le da el rol Vendedor (y se lo quita al desactivarlo o eliminarlo). Exige `sales:commissions` + `users:assign-roles`. El vendedor ya no tiene comisión: se fija en la oferta o al vender, y si no hay, 10 %.
+- En "A crédito", las frecuencias **Trimestral** (`QUARTERLY`) y **Semestral** (`SEMIANNUAL`).
+
 ---
 
 ## Fase 4: Inventario de insumos veterinarios — Esperando backend

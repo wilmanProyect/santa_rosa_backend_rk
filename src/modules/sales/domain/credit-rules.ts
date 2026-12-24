@@ -87,6 +87,10 @@ const nextDate = (date: string, frequency: InstallmentFrequency, n: number) => {
       return addDays(date, 7 * n);
     case InstallmentFrequency.BIWEEKLY:
       return addDays(date, 14 * n);
+    case InstallmentFrequency.QUARTERLY:
+      return addMonths(date, 3 * n);
+    case InstallmentFrequency.SEMIANNUAL:
+      return addMonths(date, 6 * n);
     default:
       return addMonths(date, n);
   }

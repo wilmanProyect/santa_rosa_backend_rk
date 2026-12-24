@@ -4,23 +4,14 @@ import {
   IsEmail,
   IsEnum,
   IsNotEmpty,
-  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
-  Max,
   MaxLength,
-  Min,
-  ValidateIf,
 } from 'class-validator';
 import { BooleanQuery } from '@shared/application/transformers/boolean-query.transformer';
 import { PaginationQueryDto } from '@shared/application/dtos/pagination-query.dto';
-import {
-  CommissionType,
-  CustomerDocumentType,
-  CustomerType,
-} from '../../domain/sales.enums';
-import { MAX_AMOUNT } from '../../domain/sale-rules';
+import { CustomerDocumentType, CustomerType } from '../../domain/sales.enums';
 
 export class CreateCustomerDto {
   @ApiPropertyOptional({ enum: CustomerType, default: CustomerType.PERSON })
@@ -100,46 +91,26 @@ export class ListCustomersQueryDto extends PaginationQueryDto {
 }
 
 export class CreateSellerDto {
-  @ApiProperty({ example: 'Juan Pérez', description: 'Nombre único' })
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(150)
-  name: string;
-
-  @ApiPropertyOptional({ nullable: true })
-  @IsString()
-  @MaxLength(30)
-  @IsOptional()
-  phone?: string | null;
-
   @ApiProperty({
-    enum: CommissionType,
     description:
-      'PERCENT: porcentaje del total de la venta (con descuento). FIXED: monto fijo en Bs por venta.',
+      'Usuario del sistema que vende. Su nombre y teléfono salen del usuario, y recibe el rol Vendedor.',
   })
-  @IsEnum(CommissionType)
-  commissionType: CommissionType;
-
-  @ApiProperty({ example: 10, description: '% (0 a 100) o monto en Bs' })
-  @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0)
-  @Max(MAX_AMOUNT)
-  commissionValue: number;
-
-  @ApiPropertyOptional({
-    nullable: true,
-    description:
-      'Usuario con el que vende (asígnele el rol Vendedor). Sus ventas quedan a nombre de este vendedor.',
-  })
-  @ValidateIf((_, value) => value !== null)
   @IsUUID()
-  @IsOptional()
-  userId?: string | null;
+  userId: string;
 }
 
-export class UpdateSellerDto extends PartialType(CreateSellerDto) {
+export class UpdateSellerDto {
   @ApiPropertyOptional({
-    description: 'false: ya no se ofrece en las ventas nuevas',
+    description:
+      'Otro usuario para este vendedor (el anterior pierde el rol Vendedor).',
+  })
+  @IsUUID()
+  @IsOptional()
+  userId?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'false: ya no se ofrece en las ventas nuevas y su usuario pierde el rol Vendedor',
   })
   @IsBoolean()
   @IsOptional()

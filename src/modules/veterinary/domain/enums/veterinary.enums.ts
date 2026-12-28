@@ -13,6 +13,10 @@ export enum ProductCategory {
   VITAMIN_MINERAL = 'VITAMIN_MINERAL',
   /** Desinfectante (corrales, heridas) */
   DISINFECTANT = 'DISINFECTANT',
+  /** Hormonal / reproductivo (sincronización de celo, partos) */
+  HORMONAL = 'HORMONAL',
+  /** Cicatrizante / curabichera */
+  WOUND_CARE = 'WOUND_CARE',
   /** Otro */
   OTHER = 'OTHER',
 }
@@ -42,4 +46,30 @@ export enum AdministrationRoute {
   POUR_ON = 'POUR_ON',
   /** Baño o aspersión */
   IMMERSION = 'IMMERSION',
+}
+
+/** Tipo de medicamento: su forma farmacéutica. */
+export enum DosageForm {
+  /** Inyectable */
+  INJECTABLE = 'INJECTABLE',
+  /** Oral líquido (drench, jarabe) */
+  ORAL_LIQUID = 'ORAL_LIQUID',
+  /** Comprimido o bolo */
+  TABLET = 'TABLET',
+  /** Polvo, premezcla o sales */
+  POWDER = 'POWDER',
+  /** Pour-on (sobre el lomo) */
+  POUR_ON = 'POUR_ON',
+  /** Spray o aerosol */
+  SPRAY = 'SPRAY',
+  /** Pomada, crema o gel */
+  OINTMENT = 'OINTMENT',
+  /** Solución para baño o aspersión */
+  BATH = 'BATH',
+  /** Intramamario */
+  INTRAMAMMARY = 'INTRAMAMMARY',
+  /** Implante o dispositivo (esponja vaginal) */
+  DEVICE = 'DEVICE',
+  /** Otro */
+  OTHER = 'OTHER',
 }

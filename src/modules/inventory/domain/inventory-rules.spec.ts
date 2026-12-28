@@ -1,21 +1,33 @@
 import { DomainError } from '@shared/domain/errors/domain.error';
 import {
+  addMonths,
   allocateFefo,
   assertBatchDates,
   assertBatchMovement,
+  assertCustody,
   assertItemUnit,
   assertMovementAllowed,
+  assertPurpose,
+  assertReviewDate,
+  assertReviewInterval,
   assertQuantity,
+  assertSupplyType,
   BatchStock,
+  isConsumable,
+  isDurable,
+  nextReview,
+  reviewStatus,
   toStockQuantity,
   unitAmount,
   valueOf,
 } from './inventory-rules';
 import {
+  AssetCondition,
   InventoryCategory,
   InventoryUnit,
   MassMeasure,
   MovementType,
+  VetSupplyType,
 } from './inventory.enums';
 
 const { CONSUMPTION, LOSS, EXPIRED, ADJUSTMENT_IN } = MovementType;
@@ -126,6 +138,63 @@ describe('reglas de lotes y movimientos', () => {
     ).not.toThrow();
   });
 
+  it('insumos veterinarios: solo los consumibles se consumen y vencen', () => {
+    const { VET_SUPPLY } = InventoryCategory;
+    const today = '2026-12-24';
+    expect(isConsumable(VET_SUPPLY, VetSupplyType.CONSUMABLE)).toBe(true);
+    expect(isConsumable(VET_SUPPLY, VetSupplyType.INSTRUMENT)).toBe(false);
+    expect(isConsumable(InventoryCategory.MEDICINE)).toBe(true);
+    expect(() =>
+      assertMovementAllowed(VET_SUPPLY, CONSUMPTION, VetSupplyType.CONSUMABLE),
+    ).not.toThrow();
+    expect(() =>
+      assertMovementAllowed(VET_SUPPLY, CONSUMPTION, VetSupplyType.INSTRUMENT),
+    ).toThrow('Los instrumentos veterinarios no se consumen');
+    expect(() =>
+      assertMovementAllowed(VET_SUPPLY, EXPIRED, VetSupplyType.EQUIPMENT),
+    ).toThrow('Los equipos veterinarios no vencen');
+    expect(() =>
+      assertBatchDates(
+        VET_SUPPLY,
+        '2026-12-01',
+        '2028-01-01',
+        today,
+        VetSupplyType.CONSUMABLE,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertBatchDates(
+        VET_SUPPLY,
+        '2026-12-01',
+        null,
+        today,
+        VetSupplyType.CONSUMABLE,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertBatchDates(
+        VET_SUPPLY,
+        '2026-12-01',
+        '2028-01-01',
+        today,
+        VetSupplyType.ACCESSORY,
+      ),
+    ).toThrow('no llevan vencimiento');
+  });
+
+  it('el tipo de insumo va solo en insumos veterinarios', () => {
+    expect(() => assertSupplyType(InventoryCategory.VET_SUPPLY, null)).toThrow(
+      'tipo de insumo',
+    );
+    expect(() =>
+      assertSupplyType(InventoryCategory.TOOL, VetSupplyType.INSTRUMENT),
+    ).toThrow('Solo los insumos');
+    expect(() =>
+      assertSupplyType(InventoryCategory.VET_SUPPLY, VetSupplyType.CONSUMABLE),
+    ).not.toThrow();
+    expect(() => assertSupplyType(InventoryCategory.FEED, null)).not.toThrow();
+  });
+
   it('unidades por pieza solo admiten enteros', () => {
     expect(() => assertQuantity(1.5, InventoryUnit.BAG)).toThrow('entero');
     expect(() => assertQuantity(1.5, InventoryUnit.KG)).not.toThrow();
@@ -223,5 +292,88 @@ describe('toStockQuantity: compras en otras medidas', () => {
     const unit = unitAmount(1000, 92);
     expect(Math.round(unit * 92 * 100) / 100).toBe(1000);
     expect(unitAmount(10, 3) * 3).toBeCloseTo(10, 6);
+  });
+});
+
+describe('herramientas y equipos: uso, estado y responsable', () => {
+  const { TOOL, EQUIPMENT, FEED, MEDICINE, VET_SUPPLY } = InventoryCategory;
+  const { GOOD, NEEDS_REPAIR } = AssetCondition;
+
+  it('son los artículos que no se consumen', () => {
+    expect(isDurable(TOOL)).toBe(true);
+    expect(isDurable(EQUIPMENT)).toBe(true);
+    expect(isDurable(VET_SUPPLY, VetSupplyType.INSTRUMENT)).toBe(true);
+    expect(isDurable(VET_SUPPLY, VetSupplyType.CONSUMABLE)).toBe(false);
+    expect(isDurable(FEED)).toBe(false);
+  });
+
+  it('el uso solo en herramientas y equipos', () => {
+    expect(() => assertPurpose(TOOL, null, 'Esquila')).not.toThrow();
+    expect(() => assertPurpose(FEED, null, null)).not.toThrow();
+    expect(() => assertPurpose(MEDICINE, null, 'Desparasitar')).toThrow(
+      'El uso se indica',
+    );
+  });
+
+  it('el estado es obligatorio en herramientas y equipos', () => {
+    expect(() =>
+      assertCustody(EQUIPMENT, null, NEEDS_REPAIR, 'Juan'),
+    ).not.toThrow();
+    expect(() => assertCustody(TOOL, null, GOOD, null)).not.toThrow();
+    expect(() => assertCustody(TOOL, null, null, 'Juan')).toThrow(
+      'Indique el estado',
+    );
+    expect(() => assertCustody(FEED, null, null, null)).not.toThrow();
+    expect(() => assertCustody(FEED, null, GOOD, null)).toThrow(
+      'Los alimentos no llevan estado',
+    );
+    expect(() =>
+      assertCustody(VET_SUPPLY, VetSupplyType.CONSUMABLE, null, 'Ana'),
+    ).toThrow('Los insumos veterinarios consumibles no llevan estado');
+  });
+});
+
+describe('revisión periódica de herramientas y equipos', () => {
+  const { TOOL, FEED } = InventoryCategory;
+
+  it('suma meses sin pasarse del fin de mes', () => {
+    expect(addMonths('2026-01-31', 1)).toBe('2026-02-28');
+    expect(addMonths('2028-01-31', 1)).toBe('2028-02-29');
+    expect(addMonths('2026-08-15', 6)).toBe('2027-02-15');
+    expect(addMonths('2026-12-28', 12)).toBe('2027-12-28');
+  });
+
+  it('la próxima cuenta desde la última revisión o desde el ingreso', () => {
+    expect(nextReview('2026-01-10', null, 6)).toBe('2026-07-10');
+    expect(nextReview('2026-01-10', '2026-09-01', 6)).toBe('2027-03-01');
+  });
+
+  it('vencida, próxima (15 días) o al día', () => {
+    expect(reviewStatus('2026-12-27', '2026-12-28')).toBe('OVERDUE');
+    expect(reviewStatus('2026-12-28', '2026-12-28')).toBe('DUE_SOON');
+    expect(reviewStatus('2027-01-12', '2026-12-28')).toBe('DUE_SOON');
+    expect(reviewStatus('2027-01-13', '2026-12-28')).toBe('OK');
+  });
+
+  it('intervalo: meses enteros de 1 a 60, solo en lo que no se consume', () => {
+    expect(() => assertReviewInterval(TOOL, null, 6)).not.toThrow();
+    expect(() => assertReviewInterval(TOOL, null, null)).not.toThrow();
+    expect(() => assertReviewInterval(TOOL, null, 0)).toThrow('de 1 a 60');
+    expect(() => assertReviewInterval(TOOL, null, 2.5)).toThrow('enteros');
+    expect(() => assertReviewInterval(FEED, null, 6)).toThrow(
+      'La revisión periódica es de herramientas',
+    );
+  });
+
+  it('la revisión no es futura ni anterior al ingreso', () => {
+    expect(() =>
+      assertReviewDate('2026-12-20', '2026-01-01', '2026-12-28'),
+    ).not.toThrow();
+    expect(() =>
+      assertReviewDate('2026-12-29', '2026-01-01', '2026-12-28'),
+    ).toThrow('futura');
+    expect(() =>
+      assertReviewDate('2025-12-31', '2026-01-01', '2026-12-28'),
+    ).toThrow('no puede ser anterior');
   });
 });

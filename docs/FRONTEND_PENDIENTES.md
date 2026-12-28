@@ -21,7 +21,7 @@ Las reglas generales (cliente HTTP, permisos, etiquetas, formato de nulos, monto
 | 1 | Indicadores, edad, crecimiento y causa de muerte | Hecho | Casi completo: falta el **pico de crecimiento** |
 | 2 | Lotes y ubicaciones (corrales) | Hecho | **Listo para hacer** |
 | 3 | Comercialización de reproductores | Hecho | Hecho; **3.2** (vendedores con usuario, crédito, comprobantes y devoluciones) implementada, falta probarla en el navegador |
-| 4 | Inventario (alimentos, medicamentos, herramientas y equipos) con costo | Hecho (núcleo); compras por monto total, en quintales/toneladas/bolsas/fardos (alimentos en kg) y con comprobante | Hecho, incluido lo de compras; falta el enlace con el registro sanitario |
+| 4 | Inventario (alimentos, medicamentos veterinarios, insumos veterinarios, herramientas y equipos) con costo | Hecho (núcleo); compras por monto total, en quintales/toneladas/bolsas/fardos (alimentos en kg) y con comprobante; sanidad separada en medicamentos (con tipo, categoría y datos del catálogo) e insumos veterinarios (con tipo); herramientas y equipos con uso, estado, responsable y n.º de serie por ingreso; fotos (obligatorias en herramientas y equipos) y revisión periódica del estado con aviso | Hecho, incluido lo de compras, sanidad y herramientas y equipos; falta el enlace con el registro sanitario |
 | 5 | Mejora genética y plan sanitario | Pendiente | Esperando backend |
 
 ---
@@ -275,6 +275,8 @@ Botón **"Estado de cuenta"** en la ficha de la venta (`GET /sales/:id/statement
 ## Fase 4: Inventario — Núcleo hecho
 
 El inventario se amplió a **alimentos, medicamentos, herramientas y equipos**, con su costo. Ya están la API ([API.md › Inventario](API.md#inventario)) y las pantallas ([FRONTEND.md › 24](FRONTEND.md#24-módulo-inventario)): artículos, compras por lote con costo (también en USD), consumos FEFO, ajustes y bajas con motivo, avisos de mínimo y vencimiento, y reporte de costos. Los permisos definitivos son `inventory:read`, `inventory:read-costs`, `inventory:manage`, `inventory:purchase`, `inventory:move` e `inventory:adjust`.
+
+**Fotos y revisiones (hecho):** hasta 10 fotos por artículo con una principal, obligatorias en herramientas, equipos e insumos veterinarios no consumibles antes del primer ingreso; revisión periódica de esos durables (cada N meses, por defecto 6) que registra estado, responsable, observaciones y foto, y avisa las vencidas y próximas. Ver [API.md › Fotos del artículo](API.md#fotos-del-artículo) y [Revisión periódica](API.md#revisión-periódica).
 
 **Pendiente** (lo que sigue de la propuesta original):
 

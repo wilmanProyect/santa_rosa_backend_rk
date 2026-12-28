@@ -16,6 +16,7 @@ export class VeterinaryProductPresenter {
       id: product.getId(),
       name: product.getName(),
       category: product.getCategory(),
+      dosageForm: product.getDosageForm(),
       activeIngredient: product.getActiveIngredient(),
       concentration: product.getConcentration(),
       manufacturer: product.getManufacturer(),

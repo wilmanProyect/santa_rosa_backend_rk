@@ -13,6 +13,7 @@ import {
 } from 'class-validator';
 import {
   AdministrationRoute,
+  DosageForm,
   DoseUnit,
   ProductCategory,
 } from '../../domain/enums/veterinary.enums';
@@ -33,6 +34,12 @@ export class UpdateVeterinaryProductDto {
   @IsEnum(ProductCategory)
   @IsOptional()
   category?: ProductCategory;
+
+  @ApiPropertyOptional({ enum: DosageForm, nullable: true })
+  @ValidateIf(notNull)
+  @IsEnum(DosageForm)
+  @IsOptional()
+  dosageForm?: DosageForm | null;
 
   @ApiPropertyOptional({ nullable: true })
   @ValidateIf(notNull)

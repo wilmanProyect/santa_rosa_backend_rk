@@ -3,6 +3,7 @@ import { AuditableOrmEntity } from '@shared/infrastructure/persistence/audit-col
 import { sqlIn } from '@shared/infrastructure/persistence/sql-in';
 import {
   AdministrationRoute,
+  DosageForm,
   DoseUnit,
   ProductCategory,
 } from '../../../domain/enums/veterinary.enums';
@@ -13,6 +14,7 @@ import {
 @Index('UQ_veterinary_products_name_active', { synchronize: false })
 @Check('CHK_veterinary_products_category', sqlIn('category', ProductCategory))
 @Check('CHK_veterinary_products_dose_unit', sqlIn('dose_unit', DoseUnit))
+@Check('CHK_veterinary_products_dosage_form', sqlIn('dosage_form', DosageForm))
 @Check(
   'CHK_veterinary_products_default_route',
   sqlIn('default_route', AdministrationRoute),
@@ -31,6 +33,9 @@ export class VeterinaryProductOrmEntity extends AuditableOrmEntity {
 
   @Column({ type: 'varchar', length: 30 })
   category: ProductCategory;
+
+  @Column({ name: 'dosage_form', type: 'varchar', length: 20, nullable: true })
+  dosageForm: DosageForm | null;
 
   @Column({
     name: 'active_ingredient',

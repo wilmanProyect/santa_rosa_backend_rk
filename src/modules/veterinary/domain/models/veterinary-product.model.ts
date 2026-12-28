@@ -3,6 +3,7 @@ import { DomainError } from '@shared/domain/errors/domain.error';
 import { AuditInfo, newAuditInfo } from '@shared/domain/audit-info';
 import {
   AdministrationRoute,
+  DosageForm,
   DoseUnit,
   ProductCategory,
 } from '../enums/veterinary.enums';
@@ -12,6 +13,8 @@ export interface VeterinaryProductData {
   /** Nombre comercial. Único (sin distinguir mayúsculas). */
   name: string;
   category: ProductCategory;
+  /** Tipo de medicamento (forma farmacéutica). */
+  dosageForm: DosageForm | null;
   /** Principio activo, p. ej. "Ivermectina". */
   activeIngredient: string | null;
   /** Concentración, p. ej. "1 %" o "200 mg/ml". */
@@ -61,6 +64,7 @@ export class VeterinaryProduct {
       id: new UUID().getValue(),
       name: '',
       category: data.category,
+      dosageForm: null,
       activeIngredient: null,
       concentration: null,
       manufacturer: null,
@@ -90,6 +94,9 @@ export class VeterinaryProduct {
   }
   public getCategory(): ProductCategory {
     return this.props.category;
+  }
+  public getDosageForm(): DosageForm | null {
+    return this.props.dosageForm;
   }
   public getActiveIngredient(): string | null {
     return this.props.activeIngredient;
@@ -150,6 +157,7 @@ export class VeterinaryProduct {
       p.name = name;
     }
     if (changes.category !== undefined) p.category = changes.category;
+    if (changes.dosageForm !== undefined) p.dosageForm = changes.dosageForm;
     if (changes.activeIngredient !== undefined) {
       p.activeIngredient = text(changes.activeIngredient);
     }

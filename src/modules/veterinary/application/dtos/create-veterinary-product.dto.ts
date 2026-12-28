@@ -12,6 +12,7 @@ import {
 } from 'class-validator';
 import {
   AdministrationRoute,
+  DosageForm,
   DoseUnit,
   ProductCategory,
 } from '../../domain/enums/veterinary.enums';
@@ -30,6 +31,14 @@ export class CreateVeterinaryProductDto {
   })
   @IsEnum(ProductCategory)
   category: ProductCategory;
+
+  @ApiPropertyOptional({
+    enum: DosageForm,
+    description: 'Tipo de medicamento (forma farmacéutica)',
+  })
+  @IsEnum(DosageForm)
+  @IsOptional()
+  dosageForm?: DosageForm;
 
   @ApiPropertyOptional({ example: 'Ivermectina' })
   @IsString()

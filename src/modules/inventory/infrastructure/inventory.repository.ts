@@ -4,12 +4,22 @@ import { DataSource } from 'typeorm';
 import { UUID } from '@shared/domain/value-objects/uuid.vo';
 import { Paginated, PaginationParams } from '@shared/domain/paginated';
 import { Currency } from '@modules/exchange-rates/domain/currency';
+import type { VeterinaryProduct } from '@modules/veterinary/domain/models/veterinary-product.model';
+import type {
+  AdministrationRoute,
+  DosageForm,
+  DoseUnit,
+  ProductCategory,
+} from '@modules/veterinary/domain/enums/veterinary.enums';
 import {
+  AssetCondition,
   EXPIRING_DAYS,
   InventoryCategory,
+  REVIEW_SOON_DAYS,
   InventoryUnit,
   MovementType,
   type PurchaseUnit,
+  VetSupplyType,
 } from '../domain/inventory.enums';
 import type { BatchStock } from '../domain/inventory-rules';
 
@@ -43,10 +53,42 @@ const ITEM_STOCK = `
            COALESCE(SUM(remaining) FILTER (WHERE expires_on < $1::date), 0) AS expired_qty,
            MAX(received_on) AS last_purchase,
            COUNT(*) AS batches
-      FROM bs GROUP BY item_id)
-  SELECT i.id, i.category, i.name, i.unit, i.description,
+      FROM bs GROUP BY item_id),
+  cond AS (
+    SELECT item_id, jsonb_object_agg(condition, qty) AS conditions
+      FROM (SELECT item_id, condition, SUM(remaining)::float8 AS qty
+              FROM bs WHERE remaining > 0 AND condition IS NOT NULL
+             GROUP BY item_id, condition) c
+     GROUP BY item_id),
+  resp AS (
+    SELECT item_id, array_agg(DISTINCT responsible ORDER BY responsible) AS responsibles
+      FROM bs WHERE remaining > 0 AND responsible IS NOT NULL
+     GROUP BY item_id),
+  due AS (
+    SELECT bs.item_id, COALESCE(lr.last_review, bs.received_on) + make_interval(months => it.review_interval_months) AS next_review
+      FROM bs JOIN inventory_items it ON it.id = bs.item_id
+      LEFT JOIN (SELECT batch_id, MAX(reviewed_on) AS last_review FROM inventory_reviews GROUP BY batch_id) lr
+        ON lr.batch_id = bs.id
+     WHERE bs.remaining > 0 AND bs.condition IS NOT NULL AND it.review_interval_months IS NOT NULL),
+  rev AS (
+    SELECT item_id, MIN(next_review)::date AS next_review,
+           COUNT(*) FILTER (WHERE next_review::date < $1::date) AS overdue
+      FROM due GROUP BY item_id)
+  SELECT i.id, i.category, i.supply_type AS "supplyType", i.name, i.unit, i.description,
+         i.purpose, i.review_interval_months AS "reviewIntervalMonths",
          i.min_stock::float8 AS "minStock", i.is_active AS "isActive",
-         CASE WHEN p.id IS NOT NULL THEN json_build_object('id', p.id, 'name', p.name) END AS "veterinaryProduct",
+         CASE WHEN p.id IS NOT NULL THEN json_build_object(
+           'id', p.id, 'name', p.name, 'category', p.category,
+           'dosageForm', p.dosage_form, 'activeIngredient', p.active_ingredient,
+           'concentration', p.concentration, 'manufacturer', p.manufacturer,
+           'presentation', p.presentation, 'doseUnit', p.dose_unit,
+           'defaultRoute', p.default_route, 'dosageInstructions', p.dosage_instructions,
+           'forSheep', p.for_sheep, 'forGoats', p.for_goats,
+           'meatWithdrawalDays', p.meat_withdrawal_days,
+           'milkWithdrawalDays', p.milk_withdrawal_days,
+           'requiresPrescription', p.requires_prescription,
+           'requiresRefrigeration', p.requires_refrigeration,
+           'isActive', p.is_active) END AS "veterinaryProduct",
          COALESCE(a.stock, 0)::float8 AS stock,
          COALESCE(a.value, 0)::float8 AS "stockValue",
          a.next_expiry::text AS "nextExpiry",
@@ -56,20 +98,53 @@ const ITEM_STOCK = `
          a.last_purchase::text AS "lastPurchase",
          COALESCE(a.batches, 0)::int AS batches,
          (i.min_stock IS NOT NULL AND COALESCE(a.stock, 0) <= i.min_stock) AS "lowStock",
+         c.conditions, COALESCE(r.responsibles, '{}') AS responsibles,
+         rv.next_review::text AS "nextReview", COALESCE(rv.overdue, 0)::int AS "overdueReviews",
+         (SELECT json_build_object('id', ph.id, 'thumbnailKey', ph.thumbnail_key)
+            FROM inventory_item_photos ph WHERE ph.item_id = i.id AND ph.is_primary) AS "primaryPhoto",
+         (SELECT COUNT(*) FROM inventory_item_photos ph WHERE ph.item_id = i.id)::int AS photos,
          i.created_at AS "createdAt", i.updated_at AS "updatedAt"
     FROM inventory_items i
     LEFT JOIN agg a ON a.item_id = i.id
+    LEFT JOIN cond c ON c.item_id = i.id
+    LEFT JOIN resp r ON r.item_id = i.id
+    LEFT JOIN rev rv ON rv.item_id = i.id
     LEFT JOIN veterinary_products p ON p.id = i.veterinary_product_id`;
+
+/** Datos del medicamento: su producto del catálogo veterinario. */
+export interface MedicineView {
+  id: string;
+  name: string;
+  category: ProductCategory;
+  dosageForm: DosageForm | null;
+  activeIngredient: string | null;
+  concentration: string | null;
+  manufacturer: string | null;
+  presentation: string | null;
+  doseUnit: DoseUnit | null;
+  defaultRoute: AdministrationRoute | null;
+  dosageInstructions: string | null;
+  forSheep: boolean;
+  forGoats: boolean;
+  meatWithdrawalDays: number;
+  milkWithdrawalDays: number | null;
+  requiresPrescription: boolean;
+  requiresRefrigeration: boolean;
+  isActive: boolean;
+}
 
 export interface ItemRow {
   id: string;
   category: InventoryCategory;
+  supplyType: VetSupplyType | null;
   name: string;
   unit: InventoryUnit;
   description: string | null;
+  /** Para qué se utiliza (herramientas y equipos). */
+  purpose: string | null;
   minStock: number | null;
   isActive: boolean;
-  veterinaryProduct: { id: string; name: string } | null;
+  veterinaryProduct: MedicineView | null;
   stock: number;
   stockValue: number;
   nextExpiry: string | null;
@@ -79,6 +154,19 @@ export interface ItemRow {
   lastPurchase: string | null;
   batches: number;
   lowStock: boolean;
+  /** Herramientas y equipos: unidades con saldo en cada estado. */
+  conditions: Partial<Record<AssetCondition, number>> | null;
+  /** Responsables de las unidades con saldo. */
+  responsibles: string[];
+  /** Cada cuántos meses se revisa (herramientas y equipos); null: sin revisión periódica. */
+  reviewIntervalMonths: number | null;
+  /** Revisión más próxima de sus ingresos con saldo (o la más atrasada). */
+  nextReview: string | null;
+  /** Ingresos con la revisión vencida. */
+  overdueReviews: number;
+  /** Foto principal; la API firma la miniatura. */
+  primaryPhoto: { id: string; thumbnailKey: string } | null;
+  photos: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -118,6 +206,10 @@ export interface BatchRow extends BatchStock {
   supplier: string | null;
   documentNumber: string | null;
   notes: string | null;
+  condition: AssetCondition | null;
+  responsible: string | null;
+  /** Última revisión del ingreso. */
+  lastReviewOn: string | null;
   movements: number;
   createdAt: Date;
   createdBy: { id: string; name: string } | null;
@@ -136,24 +228,59 @@ const BATCH_SELECT = `
          CASE WHEN pp.id IS NOT NULL THEN json_build_object('fileName', pp.file_name,
            'mimeType', pp.mime_type, 'sizeBytes', pp.size_bytes) END AS proof,
          b.supplier, b.document_number AS "documentNumber", b.notes,
+         b.condition, b.responsible,
+         (SELECT MAX(rv.reviewed_on)::text FROM inventory_reviews rv WHERE rv.batch_id = b.id) AS "lastReviewOn",
          (SELECT COUNT(*) FROM inventory_movements m WHERE m.batch_id = b.id)::int AS movements,
          b.created_at AS "createdAt", ${ACTOR('u')} AS "createdBy"
     FROM (${BATCH_STOCK}) b
     LEFT JOIN inventory_purchase_proofs pp ON pp.id = b.proof_id
     LEFT JOIN users u ON u.id = b.created_by`;
 
+export interface ReviewData {
+  itemId: string;
+  batchId: string;
+  reviewedOn: string;
+  condition: AssetCondition;
+  responsible: string | null;
+  notes: string | null;
+}
+
+export interface ReviewRow extends ReviewData {
+  id: string;
+  batchNumber: string | null;
+  /** Foto tomada en la revisión, si la hay. */
+  photoId: string | null;
+  createdAt: Date;
+  createdBy: { id: string; name: string } | null;
+}
+
+const REVIEW_SELECT = `
+  SELECT r.id, r.item_id AS "itemId", r.batch_id AS "batchId", r.reviewed_on::text AS "reviewedOn",
+         r.condition, r.responsible, r.notes, b.batch_number AS "batchNumber",
+         (SELECT ph.id FROM inventory_item_photos ph WHERE ph.review_id = r.id) AS "photoId",
+         r.created_at AS "createdAt", ${ACTOR('u')} AS "createdBy"
+    FROM inventory_reviews r
+    JOIN inventory_batches b ON b.id = r.batch_id
+    LEFT JOIN users u ON u.id = r.created_by`;
+
 export interface ItemFilters {
   category?: InventoryCategory;
+  supplyType?: VetSupplyType;
+  condition?: AssetCondition;
+  productCategory?: ProductCategory;
   search?: string;
   status?: 'ACTIVE' | 'INACTIVE' | 'ALL';
-  alert?: 'LOW_STOCK' | 'EXPIRING' | 'EXPIRED';
+  alert?: 'LOW_STOCK' | 'EXPIRING' | 'EXPIRED' | 'REVIEW_DUE';
 }
 
 export interface ItemData {
   category: InventoryCategory;
+  supplyType: VetSupplyType | null;
   name: string;
   unit: InventoryUnit;
   description: string | null;
+  purpose: string | null;
+  reviewIntervalMonths: number | null;
   veterinaryProductId: string | null;
   minStock: number | null;
   isActive: boolean;
@@ -177,6 +304,8 @@ export interface BatchData {
   documentNumber: string | null;
   notes: string | null;
   proofId: string | null;
+  condition: AssetCondition | null;
+  responsible: string | null;
 }
 
 export interface MovementData {
@@ -297,9 +426,23 @@ export class InventoryRepository {
     where.raw('x."deletedAt" IS NULL');
     if (filters.category)
       where.add((p) => `x.category = ${p}`, filters.category);
+    if (filters.supplyType)
+      where.add((p) => `x."supplyType" = ${p}`, filters.supplyType);
+    if (filters.condition)
+      where.add((p) => `x.conditions ? ${p}`, filters.condition);
+    if (filters.productCategory)
+      where.add(
+        (p) => `x."veterinaryProduct"->>'category' = ${p}`,
+        filters.productCategory,
+      );
     if (filters.search?.trim()) {
       where.add(
-        (p) => `(x.name ILIKE ${p} OR x.description ILIKE ${p})`,
+        (p) =>
+          `(x.name ILIKE ${p} OR x.description ILIKE ${p} OR x.purpose ILIKE ${p}
+            OR array_to_string(x.responsibles, ' ') ILIKE ${p}
+            OR x."veterinaryProduct"->>'activeIngredient' ILIKE ${p}
+            OR EXISTS (SELECT 1 FROM inventory_batches sb
+                        WHERE sb.item_id = x.id AND sb.batch_number ILIKE ${p}))`,
         `%${filters.search.trim().replace(/[\\%_]/g, '\\$&')}%`,
       );
     }
@@ -308,6 +451,8 @@ export class InventoryRepository {
     if (filters.alert === 'LOW_STOCK') where.raw('x."lowStock"');
     if (filters.alert === 'EXPIRING') where.raw('x."expiringBatches" > 0');
     if (filters.alert === 'EXPIRED') where.raw('x."expiredBatches" > 0');
+    if (filters.alert === 'REVIEW_DUE')
+      where.raw(`x."nextReview"::date <= $1::date + ${REVIEW_SOON_DAYS}`);
 
     const base = `SELECT * FROM (${ITEM_STOCK.replace(
       'i.created_at AS "createdAt"',
@@ -344,12 +489,17 @@ export class InventoryRepository {
     );
   }
 
-  async createItem(data: ItemData, actorId: string): Promise<string> {
+  async createItem(
+    data: ItemData,
+    actorId: string,
+    runner: Runner = this.db,
+  ): Promise<string> {
     const id = new UUID().getValue();
-    await this.db.query(
+    await runner.query(
       `INSERT INTO inventory_items (id, category, name, unit, description, veterinary_product_id,
-                                    min_stock, is_active, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
+                                    min_stock, is_active, created_by, updated_by, supply_type, purpose,
+                                    review_interval_months)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12)`,
       [
         id,
         data.category,
@@ -360,16 +510,25 @@ export class InventoryRepository {
         data.minStock,
         data.isActive,
         actorId,
+        data.supplyType,
+        data.purpose,
+        data.reviewIntervalMonths,
       ],
     );
     return id;
   }
 
-  async updateItem(id: string, data: ItemData, actorId: string): Promise<void> {
-    await this.db.query(
+  async updateItem(
+    id: string,
+    data: ItemData,
+    actorId: string,
+    runner: Runner = this.db,
+  ): Promise<void> {
+    await runner.query(
       `UPDATE inventory_items
           SET category = $2, name = $3, unit = $4, description = $5, veterinary_product_id = $6,
-              min_stock = $7, is_active = $8, updated_by = $9, updated_at = now()
+              min_stock = $7, is_active = $8, updated_by = $9, updated_at = now(), supply_type = $10,
+              purpose = $11, review_interval_months = $12
         WHERE id = $1`,
       [
         id,
@@ -381,6 +540,9 @@ export class InventoryRepository {
         data.minStock,
         data.isActive,
         actorId,
+        data.supplyType,
+        data.purpose,
+        data.reviewIntervalMonths,
       ],
     );
   }
@@ -392,12 +554,63 @@ export class InventoryRepository {
     );
   }
 
-  async veterinaryProductName(id: string): Promise<string | null> {
-    const rows = await this.db.query<{ name: string }[]>(
-      `SELECT name FROM veterinary_products WHERE id = $1 AND deleted_at IS NULL`,
-      [id],
+  /** Artículo (no eliminado) enlazado a un producto veterinario. */
+  async itemByProduct(productId: string): Promise<string | null> {
+    const rows = await this.db.query<{ id: string }[]>(
+      `SELECT id FROM inventory_items WHERE veterinary_product_id = $1 AND deleted_at IS NULL`,
+      [productId],
     );
-    return rows[0]?.name ?? null;
+    return rows[0]?.id ?? null;
+  }
+
+  /** Guarda (crea o actualiza) el producto veterinario de un medicamento. */
+  async saveProduct(
+    runner: Runner,
+    product: VeterinaryProduct,
+    actorId: string,
+  ): Promise<void> {
+    await runner.query(
+      `INSERT INTO veterinary_products (id, name, category, dosage_form, active_ingredient,
+              concentration, manufacturer, presentation, dose_unit, default_route,
+              dosage_instructions, for_sheep, for_goats, meat_withdrawal_days,
+              milk_withdrawal_days, requires_prescription, requires_refrigeration,
+              is_active, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $19)
+       ON CONFLICT (id) DO UPDATE SET
+              name = EXCLUDED.name, category = EXCLUDED.category,
+              dosage_form = EXCLUDED.dosage_form, active_ingredient = EXCLUDED.active_ingredient,
+              concentration = EXCLUDED.concentration, manufacturer = EXCLUDED.manufacturer,
+              presentation = EXCLUDED.presentation, dose_unit = EXCLUDED.dose_unit,
+              default_route = EXCLUDED.default_route,
+              dosage_instructions = EXCLUDED.dosage_instructions,
+              for_sheep = EXCLUDED.for_sheep, for_goats = EXCLUDED.for_goats,
+              meat_withdrawal_days = EXCLUDED.meat_withdrawal_days,
+              milk_withdrawal_days = EXCLUDED.milk_withdrawal_days,
+              requires_prescription = EXCLUDED.requires_prescription,
+              requires_refrigeration = EXCLUDED.requires_refrigeration,
+              updated_by = EXCLUDED.updated_by, updated_at = now()`,
+      [
+        product.getId(),
+        product.getName(),
+        product.getCategory(),
+        product.getDosageForm(),
+        product.getActiveIngredient(),
+        product.getConcentration(),
+        product.getManufacturer(),
+        product.getPresentation(),
+        product.getDoseUnit(),
+        product.getDefaultRoute(),
+        product.getDosageInstructions(),
+        product.getForSheep(),
+        product.getForGoats(),
+        product.getMeatWithdrawalDays(),
+        product.getMilkWithdrawalDays(),
+        product.getRequiresPrescription(),
+        product.getRequiresRefrigeration(),
+        product.getIsActive(),
+        actorId,
+      ],
+    );
   }
 
   async placeExists(
@@ -452,9 +665,9 @@ export class InventoryRepository {
                                       currency, exchange_rate, unit_price, unit_cost, supplier,
                                       document_number, notes, purchase_quantity, purchase_unit,
                                       kg_per_unit, total_price, total_cost, proof_id,
-                                      created_by, updated_by)
+                                      condition, responsible, created_by, updated_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-               $18, $19, $20, $20)`,
+               $18, $19, $20, $21, $22, $22)`,
       [id, itemId, ...this.batchValues(data), actorId],
     );
     return id;
@@ -472,7 +685,7 @@ export class InventoryRepository {
               exchange_rate = $7, unit_price = $8, unit_cost = $9, supplier = $10,
               document_number = $11, notes = $12, purchase_quantity = $13, purchase_unit = $14,
               kg_per_unit = $15, total_price = $16, total_cost = $17, proof_id = $18,
-              updated_by = $19, updated_at = now()
+              condition = $19, responsible = $20, updated_by = $21, updated_at = now()
         WHERE id = $1`,
       [id, ...this.batchValues(data), actorId],
     );
@@ -497,7 +710,81 @@ export class InventoryRepository {
       d.totalPrice,
       d.totalCost,
       d.proofId,
+      d.condition,
+      d.responsible,
     ];
+  }
+
+  /** Estado y responsable de un ingreso de herramientas o equipos. */
+  async updateCustody(
+    id: string,
+    condition: AssetCondition,
+    responsible: string | null,
+    actorId: string,
+    runner: Runner = this.db,
+  ): Promise<void> {
+    await runner.query(
+      `UPDATE inventory_batches
+          SET condition = $2, responsible = $3, updated_by = $4, updated_at = now()
+        WHERE id = $1`,
+      [id, condition, responsible, actorId],
+    );
+  }
+
+  // ── Revisiones de herramientas y equipos ──────────────────────────────
+
+  async createReview(
+    tx: Runner,
+    data: ReviewData,
+    actorId: string,
+  ): Promise<string> {
+    const id = new UUID().getValue();
+    await tx.query(
+      `INSERT INTO inventory_reviews (id, item_id, batch_id, reviewed_on, condition, responsible, notes, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        id,
+        data.itemId,
+        data.batchId,
+        data.reviewedOn,
+        data.condition,
+        data.responsible,
+        data.notes,
+        actorId,
+      ],
+    );
+    return id;
+  }
+
+  /** Revisiones del artículo, de la más reciente a la más antigua. */
+  findReviews(itemId: string): Promise<ReviewRow[]> {
+    return this.db.query<ReviewRow[]>(
+      `${REVIEW_SELECT} WHERE r.item_id = $1 ORDER BY r.reviewed_on DESC, r.created_at DESC`,
+      [itemId],
+    );
+  }
+
+  async findReview(id: string): Promise<ReviewRow | null> {
+    const rows = await this.db.query<ReviewRow[]>(
+      `${REVIEW_SELECT} WHERE r.id = $1`,
+      [id],
+    );
+    return rows[0] ?? null;
+  }
+
+  async removeReview(id: string): Promise<void> {
+    await this.db.query(`DELETE FROM inventory_reviews WHERE id = $1`, [id]);
+  }
+
+  /** Responsables ya usados, para sugerirlos al escribir. */
+  async responsibles(): Promise<string[]> {
+    const rows = await this.db.query<{ name: string }[]>(
+      `SELECT DISTINCT b.responsible AS name
+         FROM inventory_batches b JOIN inventory_items i ON i.id = b.item_id
+        WHERE b.responsible IS NOT NULL AND i.deleted_at IS NULL
+        ORDER BY 1 LIMIT 200`,
+    );
+    return rows.map((r) => r.name);
   }
 
   // ── Comprobantes de compra ──────────────────────────────────────────────

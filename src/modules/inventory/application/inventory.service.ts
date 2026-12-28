@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -20,23 +21,39 @@ import type { AuthenticatedUser } from '@modules/auth/domain/authenticated-user'
 import { PERMISSIONS } from '@modules/roles-permissions/domain/permission-catalog';
 import { Currency } from '@modules/exchange-rates/domain/currency';
 import { ExchangeRatesService } from '@modules/exchange-rates/application/exchange-rates.service';
+import { VETERINARY_PRODUCT_REPOSITORY } from '@modules/veterinary/domain/repositories/veterinary-product.repository.interface';
+import type { IVeterinaryProductRepository } from '@modules/veterinary/domain/repositories/veterinary-product.repository.interface';
+import { VeterinaryProduct } from '@modules/veterinary/domain/models/veterinary-product.model';
+import { InventoryPhotosService } from './inventory-photos.service';
 import {
+  AssetCondition,
   EXPIRING_DAYS,
   INCOMING,
   InventoryCategory,
   MovementType,
   PURCHASE,
+  REVIEW_INTERVAL_DEFAULT,
+  REVIEW_SOON_DAYS,
 } from '../domain/inventory.enums';
 import {
   allocateFefo,
   assertBatchDates,
   assertBatchMovement,
+  assertCustody,
   assertItemUnit,
   assertMovementAllowed,
+  assertPurpose,
   assertQuantity,
+  assertReviewDate,
+  assertReviewInterval,
+  assertSupplyType,
+  isConsumable,
+  isDurable,
   CATEGORY_LABEL,
   fromMilli,
   isExpiredOn,
+  nextReview,
+  reviewStatus,
   roundMoney,
   toMilli,
   toStockQuantity,
@@ -57,9 +74,12 @@ import {
 } from '../infrastructure/inventory.repository';
 import type {
   CreateBatchDto,
+  CreateInventoryReviewDto,
+  UpdateBatchCustodyDto,
   CreateInventoryItemDto,
   CreateMovementDto,
   InventoryCostsQueryDto,
+  InventoryMedicineDto,
   ListInventoryItemsQueryDto,
   ListMovementsQueryDto,
   UpdateBatchDto,
@@ -104,6 +124,16 @@ function hideCosts<T>(data: T): T {
 export const PROOF_MAX_BYTES = 10 * 1024 * 1024;
 
 const clean = (value: string | null | undefined) => value?.trim() || null;
+
+/** Datos del medicamento que no se pueden vaciar. */
+const MEDICINE_REQUIRED: (keyof InventoryMedicineDto)[] = [
+  'category',
+  'forSheep',
+  'forGoats',
+  'meatWithdrawalDays',
+  'requiresPrescription',
+  'requiresRefrigeration',
+];
 const formatDate = (date: string) => date.split('-').reverse().join('/');
 
 type BatchStatus = 'OK' | 'EXPIRING' | 'EXPIRED' | 'EMPTY';
@@ -129,6 +159,15 @@ const item = (row: ItemRow) => ({
   ...row,
   averageCost: row.stock > 0 ? roundMoney(row.stockValue / row.stock) : null,
 });
+
+/** Próxima revisión de un ingreso con saldo de una herramienta o equipo. */
+function batchReview(b: BatchRow, months: number | null, today: string) {
+  if (months === null || !b.condition || b.remaining <= 0) {
+    return { nextReviewOn: null, reviewStatus: null };
+  }
+  const next = nextReview(b.receivedOn, b.lastReviewOn, months);
+  return { nextReviewOn: next, reviewStatus: reviewStatus(next, today) };
+}
 
 export interface CostTotals {
   purchases: number;
@@ -158,7 +197,7 @@ const rounded = (t: CostTotals): CostTotals => ({
 });
 
 /**
- * Inventario de alimentos, medicamentos, herramientas y equipos.
+ * Inventario de alimentos, medicamentos veterinarios, insumos veterinarios, herramientas y equipos.
  *
  * Cada compra es un lote con su costo unitario en Bs; consumos, ajustes y
  * bajas salen de un lote, así cada salida vale lo que costó. El stock y su
@@ -172,7 +211,16 @@ export class InventoryService {
     private readonly repository: InventoryRepository,
     private readonly exchangeRates: ExchangeRatesService,
     @Inject(FILE_STORAGE) private readonly files: IFileStorage,
+    @Inject(VETERINARY_PRODUCT_REPOSITORY)
+    private readonly products: IVeterinaryProductRepository,
+    private readonly photos: InventoryPhotosService,
   ) {}
+
+  /** El artículo con su miniatura principal firmada. */
+  private async withPhoto(row: ItemRow) {
+    const { primaryPhoto, ...rest } = item(row);
+    return { ...rest, primaryPhoto: await this.photos.primary(primaryPhoto) };
+  }
 
   /** Consumos: inventory:move. Ajustes y bajas: inventory:adjust. */
   private assertCanMove(actor: AuthenticatedUser, type: MovementType): void {
@@ -203,26 +251,51 @@ export class InventoryService {
       query,
       query,
     );
-    return this.present(actor, { ...page, items: page.items.map(item) });
+    const items = await Promise.all(page.items.map((r) => this.withPhoto(r)));
+    return this.present(actor, { ...page, items });
   }
 
   async getItem(actor: AuthenticatedUser, id: string) {
     const today = todayInBolivia();
     const row = await this.requireItem(id);
-    const batches = await this.repository.findBatches(id);
+    const [batches, reviews, photoList] = await Promise.all([
+      this.repository.findBatches(id),
+      this.repository.findReviews(id),
+      this.photos.list(id),
+    ]);
+    const photoById = new Map(photoList.map((p) => [p.id, p]));
     return this.present(actor, {
-      ...item(row),
+      ...(await this.withPhoto(row)),
       batchList: batches.map((b) => ({
         ...b,
         value: valueOf(b.remaining, b.unitCost),
         status: batchStatus(b, today),
+        ...batchReview(b, row.reviewIntervalMonths, today),
       })),
+      photoList,
+      reviewList: reviews.map((r) => {
+        const photo = r.photoId ? photoById.get(r.photoId) : undefined;
+        return {
+          ...r,
+          photo: photo
+            ? {
+                id: photo.id,
+                url: photo.url,
+                thumbnailUrl: photo.thumbnailUrl,
+                urlsExpireAt: photo.urlsExpireAt,
+              }
+            : null,
+        };
+      }),
     });
   }
 
   async createItem(actor: AuthenticatedUser, dto: CreateInventoryItemDto) {
-    const data = await this.itemData(dto, null);
-    const id = await this.repository.createItem(data, actor.id);
+    const { data, product } = await this.itemData(actor, dto, null);
+    const id = await this.repository.transaction(async (tx) => {
+      if (product) await this.repository.saveProduct(tx, product, actor.id);
+      return this.repository.createItem(data, actor.id, tx);
+    });
     return this.getItem(actor, id);
   }
 
@@ -232,7 +305,7 @@ export class InventoryService {
     dto: UpdateInventoryItemDto,
   ) {
     const current = await this.requireItem(id);
-    const data = await this.itemData(dto, current);
+    const { data, product } = await this.itemData(actor, dto, current);
     if (current.batches > 0) {
       if (data.category !== current.category) {
         throw new DomainError(
@@ -244,8 +317,19 @@ export class InventoryService {
           'El artículo ya tiene compras: no se puede cambiar la unidad, cambiaría el sentido de las cantidades registradas',
         );
       }
+      if (
+        isConsumable(data.category, data.supplyType) !==
+        isConsumable(current.category, current.supplyType)
+      ) {
+        throw new DomainError(
+          'El insumo ya tiene compras: no se puede cambiar entre consumible y no consumible. Cree otro artículo',
+        );
+      }
     }
-    await this.repository.updateItem(id, data, actor.id);
+    await this.repository.transaction(async (tx) => {
+      if (product) await this.repository.saveProduct(tx, product, actor.id);
+      await this.repository.updateItem(id, data, actor.id, tx);
+    });
     return this.getItem(actor, id);
   }
 
@@ -260,9 +344,10 @@ export class InventoryService {
   }
 
   private async itemData(
+    actor: AuthenticatedUser,
     dto: UpdateInventoryItemDto,
     current: ItemRow | null,
-  ): Promise<ItemData> {
+  ): Promise<{ data: ItemData; product: VeterinaryProduct | null }> {
     const category = dto.category ?? current?.category;
     const unit = dto.unit ?? current?.unit;
     const name = dto.name !== undefined ? clean(dto.name) : current?.name;
@@ -276,33 +361,149 @@ export class InventoryService {
       current.category === category &&
       current.unit === unit;
     if (!legacy) assertItemUnit(category, unit);
-    const veterinaryProductId =
-      dto.veterinaryProductId !== undefined
-        ? dto.veterinaryProductId
-        : (current?.veterinaryProduct?.id ?? null);
-    if (veterinaryProductId) {
-      if (category !== InventoryCategory.MEDICINE) {
-        throw new DomainError(
-          'Solo un medicamento se enlaza con el catálogo de productos veterinarios',
-        );
-      }
-      if (!(await this.repository.veterinaryProductName(veterinaryProductId))) {
-        throw new DomainError('El producto veterinario no existe');
-      }
-    }
-    return {
+    const supplyType =
+      category !== InventoryCategory.VET_SUPPLY
+        ? (dto.supplyType ?? null)
+        : dto.supplyType !== undefined
+          ? dto.supplyType
+          : (current?.supplyType ?? null);
+    assertSupplyType(category, supplyType);
+    const { productId, product } = await this.medicineProduct(
+      actor,
+      dto,
+      current,
       category,
+      name,
+    );
+    // Al pasar a un rubro que se consume, el uso se descarta.
+    const purpose = isDurable(category, supplyType)
+      ? dto.purpose !== undefined
+        ? clean(dto.purpose)
+        : (current?.purpose ?? null)
+      : clean(dto.purpose);
+    assertPurpose(category, supplyType, purpose);
+    // Revisión periódica: al crear una herramienta o equipo, cada 6 meses si
+    // no se indica; al pasar a un rubro que se consume, se quita.
+    const durable = isDurable(category, supplyType);
+    const wasDurable =
+      current !== null && isDurable(current.category, current.supplyType);
+    const reviewIntervalMonths = durable
+      ? dto.reviewIntervalMonths !== undefined
+        ? dto.reviewIntervalMonths
+        : wasDurable
+          ? current.reviewIntervalMonths
+          : REVIEW_INTERVAL_DEFAULT
+      : (dto.reviewIntervalMonths ?? null);
+    assertReviewInterval(category, supplyType, reviewIntervalMonths);
+    const data: ItemData = {
+      category,
+      supplyType,
       unit,
       name,
+      purpose,
+      reviewIntervalMonths,
       description:
         dto.description !== undefined
           ? clean(dto.description)
           : (current?.description ?? null),
-      veterinaryProductId,
+      veterinaryProductId: productId,
       minStock:
         dto.minStock !== undefined ? dto.minStock : (current?.minStock ?? null),
       isActive: dto.isActive ?? current?.isActive ?? true,
     };
+    return { data, product };
+  }
+
+  /**
+   * Un medicamento se enlaza a su producto del catálogo veterinario, que
+   * guarda su tipo, categoría, principio activo, dosis y retiro. Sin
+   * `veterinaryProductId` ni enlace previo, `medicine` crea el producto; el
+   * nombre del producto es siempre el del artículo. Devuelve el producto a
+   * guardar (null si no cambia nada).
+   */
+  private async medicineProduct(
+    actor: AuthenticatedUser,
+    dto: UpdateInventoryItemDto,
+    current: ItemRow | null,
+    category: InventoryCategory,
+    name: string,
+  ): Promise<{ productId: string | null; product: VeterinaryProduct | null }> {
+    if (category !== InventoryCategory.MEDICINE) {
+      if (dto.veterinaryProductId || dto.medicine) {
+        throw new DomainError(
+          'Solo los medicamentos llevan datos del catálogo de productos veterinarios',
+        );
+      }
+      return { productId: null, product: null };
+    }
+    const medicine = dto.medicine;
+    for (const key of MEDICINE_REQUIRED) {
+      if (medicine?.[key] === null) {
+        throw new DomainError('Faltan datos del medicamento');
+      }
+    }
+    const linkedId =
+      dto.veterinaryProductId !== undefined
+        ? dto.veterinaryProductId
+        : current?.category === InventoryCategory.MEDICINE
+          ? (current.veterinaryProduct?.id ?? null)
+          : null;
+
+    let product: VeterinaryProduct;
+    let changed = medicine !== undefined;
+    if (linkedId) {
+      const found = await this.products.findById(linkedId);
+      if (!found) throw new DomainError('El producto veterinario no existe');
+      const other = await this.repository.itemByProduct(linkedId);
+      if (other && other !== current?.id) {
+        throw new DomainError(
+          `"${found.getName()}" ya tiene su artículo en el inventario`,
+        );
+      }
+      if (
+        !found.getIsActive() &&
+        current?.veterinaryProduct?.id !== found.getId()
+      ) {
+        throw new DomainError(
+          `El producto "${found.getName()}" está inactivo en el catálogo`,
+        );
+      }
+      product = found;
+    } else if (medicine) {
+      if (!medicine.category) {
+        throw new DomainError(
+          'Indique la categoría del medicamento: desparasitante, vitaminas, vacuna...',
+        );
+      }
+      product = VeterinaryProduct.create({
+        name,
+        category: medicine.category,
+        createdBy: actor.id,
+      });
+      changed = true;
+    } else if (current?.category === InventoryCategory.MEDICINE) {
+      // Medicamento anterior al cambio, sin datos: se conserva así.
+      return { productId: null, product: null };
+    } else {
+      throw new DomainError(
+        'Complete los datos del medicamento: tipo, categoría, principio activo...',
+      );
+    }
+
+    if (medicine) product.update({ ...medicine });
+    if (product.getName() !== name) {
+      product.update({ name });
+      changed = true;
+    }
+    if (!changed) return { productId: product.getId(), product: null };
+    const same = await this.products.findByName(name);
+    if (same && same.getId() !== product.getId()) {
+      throw new ConflictException(
+        `"${same.getName()}" ya está en el catálogo de productos veterinarios: elíjalo en "Producto del catálogo" en lugar de crear otro`,
+      );
+    }
+    product.markUpdatedBy(actor.id);
+    return { productId: product.getId(), product };
   }
 
   private async requireItem(id: string): Promise<ItemRow> {
@@ -324,6 +525,7 @@ export class InventoryService {
         'El artículo está desactivado: actívelo para registrar compras',
       );
     }
+    await this.photos.assertHasPhoto(current);
     const data = await this.batchData(current, dto, null);
     if (data.proofId) await this.assertProofUsable(actor, data.proofId, null);
     await this.repository.createBatch(itemId, data, actor.id);
@@ -446,7 +648,22 @@ export class InventoryService {
       purchaseQuantity,
       kgPerUnit,
     );
-    assertBatchDates(current.category, receivedOn, expiresOn, todayInBolivia());
+    assertBatchDates(
+      current.category,
+      receivedOn,
+      expiresOn,
+      todayInBolivia(),
+      current.supplyType,
+    );
+    const durable = isDurable(current.category, current.supplyType);
+    const condition = keep(
+      dto.condition,
+      existing ? existing.condition : durable ? AssetCondition.NEW : null,
+    );
+    const responsible = clean(
+      keep(dto.responsible, existing?.responsible ?? null),
+    );
+    assertCustody(current.category, current.supplyType, condition, responsible);
 
     let exchangeRate: number | null = null;
     let totalCost = totalPrice;
@@ -481,7 +698,112 @@ export class InventoryService {
       ),
       notes: clean(keep(dto.notes, existing?.notes ?? null)),
       proofId: keep(dto.proofId, existing?.proofId ?? null),
+      condition,
+      responsible,
     };
+  }
+
+  /**
+   * Cambia el estado o el responsable de un ingreso de herramientas o
+   * equipos, sin tocar la compra.
+   */
+  async updateCustody(
+    actor: AuthenticatedUser,
+    id: string,
+    dto: UpdateBatchCustodyDto,
+  ) {
+    const batch = await this.requireBatch(id);
+    const current = await this.requireItem(batch.itemId);
+    if (!isDurable(current.category, current.supplyType)) {
+      throw new DomainError(
+        'Solo las herramientas, los equipos y los insumos veterinarios no consumibles llevan estado y responsable',
+      );
+    }
+    if (batch.remaining <= 0) {
+      throw new DomainError(
+        'De este ingreso no queda nada en el inventario: no se puede cambiar su estado',
+      );
+    }
+    const condition = dto.condition ?? batch.condition ?? AssetCondition.GOOD;
+    const responsible =
+      dto.responsible !== undefined
+        ? clean(dto.responsible)
+        : batch.responsible;
+    assertCustody(current.category, current.supplyType, condition, responsible);
+    await this.repository.updateCustody(id, condition, responsible, actor.id);
+    return this.getItem(actor, current.id);
+  }
+
+  /**
+   * Revisión del estado de un ingreso de herramientas o equipos: registra lo
+   * que se encontró y, si es la más reciente, actualiza su estado y
+   * responsable. Puede llevar una foto del artículo, subida antes.
+   */
+  async createReview(
+    actor: AuthenticatedUser,
+    batchId: string,
+    dto: CreateInventoryReviewDto,
+  ) {
+    const batch = await this.requireBatch(batchId);
+    const current = await this.requireItem(batch.itemId);
+    if (!isDurable(current.category, current.supplyType)) {
+      throw new DomainError(
+        'Solo se revisan las herramientas, los equipos y los insumos veterinarios no consumibles',
+      );
+    }
+    if (batch.remaining <= 0) {
+      throw new DomainError(
+        'De este ingreso no queda nada en el inventario: no se revisa',
+      );
+    }
+    assertReviewDate(dto.reviewedOn, batch.receivedOn, todayInBolivia());
+    const responsible =
+      dto.responsible !== undefined
+        ? clean(dto.responsible)
+        : batch.responsible;
+    if (dto.photoId)
+      await this.photos.requireForReview(current.id, dto.photoId);
+    await this.repository.transaction(async (tx) => {
+      const reviewId = await this.repository.createReview(
+        tx,
+        {
+          itemId: current.id,
+          batchId,
+          reviewedOn: dto.reviewedOn,
+          condition: dto.condition,
+          responsible,
+          notes: clean(dto.notes),
+        },
+        actor.id,
+      );
+      if (dto.photoId) {
+        await this.photos.linkToReview(tx, dto.photoId, reviewId);
+      }
+      // Una revisión cargada con fecha anterior a la última no cambia el estado.
+      if (!batch.lastReviewOn || dto.reviewedOn >= batch.lastReviewOn) {
+        await this.repository.updateCustody(
+          batchId,
+          dto.condition,
+          responsible,
+          actor.id,
+          tx,
+        );
+      }
+    });
+    return this.getItem(actor, current.id);
+  }
+
+  /** Anula una revisión cargada por error; el estado del ingreso no cambia. */
+  async removeReview(actor: AuthenticatedUser, id: string) {
+    const review = await this.repository.findReview(id);
+    if (!review) throw new NotFoundException('Revisión no encontrada');
+    await this.repository.removeReview(id);
+    return this.getItem(actor, review.itemId);
+  }
+
+  /** Responsables ya usados, para sugerirlos al escribir. */
+  responsibles(): Promise<string[]> {
+    return this.repository.responsibles();
   }
 
   // ── Comprobantes de compra ──────────────────────────────────────────────
@@ -582,7 +904,7 @@ export class InventoryService {
     this.assertCanMove(actor, dto.type);
     const current = await this.requireItem(itemId);
     const { type, quantity, date } = dto;
-    assertMovementAllowed(current.category, type);
+    assertMovementAllowed(current.category, type, current.supplyType);
     assertQuantity(quantity, current.unit);
     if (date > todayInBolivia()) {
       throw new DomainError('La fecha no puede ser futura');
@@ -730,6 +1052,19 @@ export class InventoryService {
         .filter((b) => !isExpiredOn(b.expiresOn, today))
         .map((b) => ({ ...b, daysLeft: daysBetween(today, b.expiresOn) })),
       expired: batches.filter((b) => isExpiredOn(b.expiresOn, today)),
+      reviewSoonDays: REVIEW_SOON_DAYS,
+      reviewDue: items
+        .filter(
+          (i) =>
+            i.nextReview !== null && reviewStatus(i.nextReview, today) !== 'OK',
+        )
+        .map((i) => ({
+          itemId: i.id,
+          name: i.name,
+          category: i.category,
+          nextReview: i.nextReview!,
+          overdue: i.overdueReviews,
+        })),
     });
   }
 

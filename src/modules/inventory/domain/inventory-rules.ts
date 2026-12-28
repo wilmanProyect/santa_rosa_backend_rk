@@ -1,5 +1,6 @@
 import { DomainError } from '@shared/domain/errors/domain.error';
 import {
+  AssetCondition,
   InventoryCategory,
   InventoryUnit,
   KG_PER,
@@ -7,10 +8,13 @@ import {
   MovementType,
   PACKAGES,
   PurchaseUnit,
+  REVIEW_INTERVAL_MAX,
+  REVIEW_SOON_DAYS,
+  VetSupplyType,
   WHOLE_UNITS,
 } from './inventory.enums';
 
-const { FEED, MEDICINE, TOOL, EQUIPMENT } = InventoryCategory;
+const { FEED, MEDICINE, VET_SUPPLY, TOOL, EQUIPMENT } = InventoryCategory;
 
 /** Rubros que se consumen; herramientas y equipos solo se dan de baja. */
 export const CONSUMABLE: ReadonlySet<InventoryCategory> = new Set([
@@ -18,12 +22,180 @@ export const CONSUMABLE: ReadonlySet<InventoryCategory> = new Set([
   MEDICINE,
 ]);
 
+/**
+ * Si el artículo se consume (y puede vencer): alimentos, medicamentos y los
+ * insumos veterinarios consumibles. El resto solo se da de baja.
+ */
+export const isConsumable = (
+  category: InventoryCategory,
+  supplyType: VetSupplyType | null = null,
+) =>
+  CONSUMABLE.has(category) ||
+  (category === VET_SUPPLY && supplyType === VetSupplyType.CONSUMABLE);
+
+/**
+ * Herramientas, equipos e insumos veterinarios no consumibles: llevan uso,
+ * estado, responsable y n.º de serie.
+ */
+export const isDurable = (
+  category: InventoryCategory,
+  supplyType: VetSupplyType | null = null,
+) => !isConsumable(category, supplyType);
+
+export const CONDITION_LABEL: Record<AssetCondition, string> = {
+  NEW: 'nuevo',
+  GOOD: 'bueno',
+  FAIR: 'regular',
+  NEEDS_REPAIR: 'necesita reparación',
+  IN_REPAIR: 'en reparación',
+  OUT_OF_SERVICE: 'fuera de servicio',
+};
+
 export const CATEGORY_LABEL: Record<InventoryCategory, string> = {
   [FEED]: 'alimentos',
-  [MEDICINE]: 'medicamentos',
+  [MEDICINE]: 'medicamentos veterinarios',
+  [VET_SUPPLY]: 'insumos veterinarios',
   [TOOL]: 'herramientas',
   [EQUIPMENT]: 'equipos',
 };
+
+/** Sujeto de los mensajes de artículos que no se consumen. */
+function durableNoun(
+  category: InventoryCategory,
+  supplyType: VetSupplyType | null,
+): string {
+  if (category === VET_SUPPLY) {
+    if (supplyType === VetSupplyType.EQUIPMENT)
+      return 'Los equipos veterinarios';
+    if (supplyType === VetSupplyType.INSTRUMENT)
+      return 'Los instrumentos veterinarios';
+    return 'Los accesorios veterinarios';
+  }
+  return category === EQUIPMENT ? 'Los equipos' : 'Las herramientas';
+}
+
+/** Un insumo veterinario necesita su tipo; los demás rubros no lo llevan. */
+export function assertSupplyType(
+  category: InventoryCategory,
+  supplyType: VetSupplyType | null,
+): void {
+  if (category === VET_SUPPLY && !supplyType) {
+    throw new DomainError(
+      'Indique el tipo de insumo veterinario: equipo, instrumental, accesorio o consumible',
+    );
+  }
+  if (category !== VET_SUPPLY && supplyType) {
+    throw new DomainError(
+      'Solo los insumos veterinarios llevan tipo de insumo',
+    );
+  }
+}
+
+/** El uso (para qué se utiliza) es solo de herramientas y equipos. */
+export function assertPurpose(
+  category: InventoryCategory,
+  supplyType: VetSupplyType | null,
+  purpose: string | null,
+): void {
+  if (purpose && !isDurable(category, supplyType)) {
+    throw new DomainError(
+      'El uso se indica en herramientas, equipos e insumos veterinarios no consumibles',
+    );
+  }
+}
+
+/**
+ * Estado y responsable de un ingreso: obligatorio el estado en herramientas y
+ * equipos; los que se consumen no llevan ninguno de los dos.
+ */
+export function assertCustody(
+  category: InventoryCategory,
+  supplyType: VetSupplyType | null,
+  condition: AssetCondition | null,
+  responsible: string | null,
+): void {
+  if (isDurable(category, supplyType)) {
+    if (!condition) {
+      throw new DomainError(
+        'Indique el estado: nuevo, bueno, regular, necesita reparación, en reparación o fuera de servicio',
+      );
+    }
+    return;
+  }
+  if (condition || responsible) {
+    throw new DomainError(
+      `Los ${CATEGORY_LABEL[category]}${category === VET_SUPPLY ? ' consumibles' : ''} no llevan estado ni responsable: se consumen`,
+    );
+  }
+}
+
+/**
+ * Cada cuántos meses se revisa una herramienta o equipo (null: sin revisión
+ * periódica). Solo en lo que no se consume.
+ */
+export function assertReviewInterval(
+  category: InventoryCategory,
+  supplyType: VetSupplyType | null,
+  months: number | null,
+): void {
+  if (months === null) return;
+  if (!isDurable(category, supplyType)) {
+    throw new DomainError(
+      'La revisión periódica es de herramientas, equipos e insumos veterinarios no consumibles',
+    );
+  }
+  if (!Number.isInteger(months) || months < 1 || months > REVIEW_INTERVAL_MAX) {
+    throw new DomainError(
+      `La revisión se indica en meses enteros, de 1 a ${REVIEW_INTERVAL_MAX}`,
+    );
+  }
+}
+
+/** Suma meses a una fecha; si el día no existe (31 de abril) queda el último del mes. */
+export function addMonths(date: string, months: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  const total = y * 12 + (m - 1) + months;
+  const year = Math.floor(total / 12);
+  const month = (total % 12) + 1;
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const day = Math.min(d, last);
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export type ReviewStatus = 'OK' | 'DUE_SOON' | 'OVERDUE';
+
+/** Próxima revisión: la última (o el ingreso, si nunca se revisó) más el intervalo. */
+export function nextReview(
+  receivedOn: string,
+  lastReviewOn: string | null,
+  months: number,
+): string {
+  return addMonths(lastReviewOn ?? receivedOn, months);
+}
+
+/** Vencida si ya pasó; próxima si cae en los próximos días. */
+export function reviewStatus(next: string, today: string): ReviewStatus {
+  if (next < today) return 'OVERDUE';
+  const soon = new Date(`${today}T00:00:00Z`);
+  soon.setUTCDate(soon.getUTCDate() + REVIEW_SOON_DAYS);
+  return next <= soon.toISOString().slice(0, 10) ? 'DUE_SOON' : 'OK';
+}
+
+/** Una revisión: no futura ni anterior al ingreso. */
+export function assertReviewDate(
+  reviewedOn: string,
+  receivedOn: string,
+  today: string,
+): void {
+  if (reviewedOn > today) {
+    throw new DomainError('La fecha de revisión no puede ser futura');
+  }
+  if (reviewedOn < receivedOn) {
+    throw new DomainError(
+      `El ingreso es del ${formatDate(receivedOn)}: la revisión no puede ser anterior`,
+    );
+  }
+}
 
 export const UNIT_LABEL: Record<InventoryUnit, string> = {
   KG: 'kg',
@@ -145,29 +317,31 @@ export const unitAmount = (total: number, quantity: number) =>
 export function assertMovementAllowed(
   category: InventoryCategory,
   type: MovementType,
+  supplyType: VetSupplyType | null = null,
 ): void {
-  if (CONSUMABLE.has(category)) return;
+  if (isConsumable(category, supplyType)) return;
+  const noun = durableNoun(category, supplyType);
   if (type === MovementType.CONSUMPTION) {
     throw new DomainError(
-      `Las ${CATEGORY_LABEL[category]} no se consumen: registre una baja si se rompió, se perdió o se desechó`,
+      `${noun} no se consumen: registre una baja si se rompió, se perdió o se desechó`,
     );
   }
   if (type === MovementType.EXPIRED) {
-    throw new DomainError(
-      `Las ${CATEGORY_LABEL[category]} no vencen: registre una baja`,
-    );
+    throw new DomainError(`${noun} no vencen: registre una baja`);
   }
 }
 
 /**
  * Datos de una compra (lote). Los medicamentos exigen vencimiento; las
- * herramientas y los equipos no lo tienen; los alimentos, si se conoce.
+ * herramientas, los equipos y los insumos veterinarios que no se consumen no
+ * lo tienen; los alimentos y los consumibles veterinarios, si se conoce.
  */
 export function assertBatchDates(
   category: InventoryCategory,
   receivedOn: string,
   expiresOn: string | null,
   today: string,
+  supplyType: VetSupplyType | null = null,
 ): void {
   if (receivedOn > today) {
     throw new DomainError('La fecha de compra no puede ser futura');
@@ -175,9 +349,9 @@ export function assertBatchDates(
   if (category === MEDICINE && !expiresOn) {
     throw new DomainError('Indique el vencimiento del medicamento');
   }
-  if (!CONSUMABLE.has(category) && expiresOn) {
+  if (!isConsumable(category, supplyType) && expiresOn) {
     throw new DomainError(
-      `Las ${CATEGORY_LABEL[category]} no llevan vencimiento`,
+      `${durableNoun(category, supplyType)} no llevan vencimiento`,
     );
   }
   if (expiresOn && expiresOn <= receivedOn) {

@@ -7,6 +7,7 @@ export class VeterinaryProductMapper {
       id: e.id,
       name: e.name,
       category: e.category,
+      dosageForm: e.dosageForm,
       activeIngredient: e.activeIngredient,
       concentration: e.concentration,
       manufacturer: e.manufacturer,
@@ -37,6 +38,7 @@ export class VeterinaryProductMapper {
     e.id = p.getId();
     e.name = p.getName();
     e.category = p.getCategory();
+    e.dosageForm = p.getDosageForm();
     e.activeIngredient = p.getActiveIngredient();
     e.concentration = p.getConcentration();
     e.manufacturer = p.getManufacturer();

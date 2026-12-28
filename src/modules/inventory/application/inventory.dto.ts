@@ -1,9 +1,16 @@
-import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  OmitType,
+  PartialType,
+} from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsDateString,
   IsEnum,
   IsIn,
+  IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
@@ -14,21 +21,37 @@ import {
   MaxLength,
   Min,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 import { PaginationQueryDto } from '@shared/application/dtos/pagination-query.dto';
 import { Currency } from '@modules/exchange-rates/domain/currency';
+import { ProductCategory } from '@modules/veterinary/domain/enums/veterinary.enums';
+import { UpdateVeterinaryProductDto } from '@modules/veterinary/application/dtos/update-veterinary-product.dto';
 import {
+  AssetCondition,
   InventoryCategory,
   InventoryUnit,
   MovementType,
   PURCHASE,
   PURCHASE_UNITS,
   type PurchaseUnit,
+  REVIEW_INTERVAL_MAX,
+  VetSupplyType,
 } from '../domain/inventory.enums';
 
 /** Tope de cantidades y precios: ataja errores de tipeo. */
 export const MAX_QUANTITY = 10_000_000;
 export const MAX_TOTAL_PRICE = 100_000_000;
+
+/**
+ * Datos del medicamento, que se guardan en su producto del catálogo
+ * veterinario. El nombre del producto es el del artículo. Solo cambian los
+ * campos enviados; los anulables aceptan null para vaciarlos.
+ */
+export class InventoryMedicineDto extends OmitType(UpdateVeterinaryProductDto, [
+  'name',
+  'isActive',
+] as const) {}
 
 export class CreateInventoryItemDto {
   @ApiProperty({ enum: InventoryCategory })
@@ -56,11 +79,57 @@ export class CreateInventoryItemDto {
 
   @ApiPropertyOptional({
     nullable: true,
-    description: 'Solo medicamentos: producto del catálogo veterinario',
+    example: 'Esquila de ovinos',
+    description:
+      'Para qué se utiliza. Solo herramientas, equipos e insumos veterinarios no consumibles',
   })
+  @IsString()
+  @MaxLength(300)
+  @IsOptional()
+  purpose?: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    example: 6,
+    description:
+      'Cada cuántos meses se revisa el estado (1 a 60). Solo herramientas, equipos e insumos veterinarios no consumibles; al crearlos, 6 si falta. null: sin revisión periódica',
+  })
+  @ValidateIf((_, v) => v !== null)
+  @IsInt()
+  @Min(1)
+  @Max(REVIEW_INTERVAL_MAX)
+  @IsOptional()
+  reviewIntervalMonths?: number | null;
+
+  @ApiPropertyOptional({
+    enum: VetSupplyType,
+    nullable: true,
+    description: 'Solo y obligatorio en insumos veterinarios',
+  })
+  @ValidateIf((_, v) => v !== null)
+  @IsEnum(VetSupplyType)
+  @IsOptional()
+  supplyType?: VetSupplyType | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'Solo medicamentos: producto del catálogo veterinario ya existente al que se enlaza. Sin él, `medicine` crea uno nuevo',
+  })
+  @ValidateIf((_, v) => v !== null)
   @IsUUID()
   @IsOptional()
   veterinaryProductId?: string | null;
+
+  @ApiPropertyOptional({
+    type: InventoryMedicineDto,
+    description:
+      'Solo medicamentos: tipo, categoría, principio activo, retiro... Se guardan en el producto del catálogo veterinario (lo crea si no está enlazado)',
+  })
+  @ValidateNested()
+  @Type(() => InventoryMedicineDto)
+  @IsOptional()
+  medicine?: InventoryMedicineDto;
 
   @ApiPropertyOptional({
     nullable: true,
@@ -88,7 +157,33 @@ export class ListInventoryItemsQueryDto extends PaginationQueryDto {
   @IsOptional()
   category?: InventoryCategory;
 
-  @ApiPropertyOptional({ description: 'Nombre o descripción' })
+  @ApiPropertyOptional({ enum: VetSupplyType })
+  @IsEnum(VetSupplyType)
+  @IsOptional()
+  supplyType?: VetSupplyType;
+
+  @ApiPropertyOptional({
+    enum: ProductCategory,
+    description:
+      'Medicamentos de esa categoría (desparasitantes, vitaminas...)',
+  })
+  @IsEnum(ProductCategory)
+  @IsOptional()
+  productCategory?: ProductCategory;
+
+  @ApiPropertyOptional({
+    enum: AssetCondition,
+    description:
+      'Herramientas y equipos con unidades (con saldo) en ese estado',
+  })
+  @IsEnum(AssetCondition)
+  @IsOptional()
+  condition?: AssetCondition;
+
+  @ApiPropertyOptional({
+    description:
+      'Nombre, descripción, uso, responsable, n.º de serie o principio activo',
+  })
   @IsString()
   @MaxLength(100)
   @IsOptional()
@@ -103,13 +198,13 @@ export class ListInventoryItemsQueryDto extends PaginationQueryDto {
   status?: 'ACTIVE' | 'INACTIVE' | 'ALL';
 
   @ApiPropertyOptional({
-    enum: ['LOW_STOCK', 'EXPIRING', 'EXPIRED'],
+    enum: ['LOW_STOCK', 'EXPIRING', 'EXPIRED', 'REVIEW_DUE'],
     description:
-      'LOW_STOCK: en el mínimo o debajo. EXPIRING: con un lote que vence en 30 días. EXPIRED: con saldo vencido.',
+      'LOW_STOCK: en el mínimo o debajo. EXPIRING: con un lote que vence en 30 días. EXPIRED: con saldo vencido. REVIEW_DUE: herramientas y equipos con la revisión vencida o en los próximos 15 días.',
   })
-  @IsIn(['LOW_STOCK', 'EXPIRING', 'EXPIRED'])
+  @IsIn(['LOW_STOCK', 'EXPIRING', 'EXPIRED', 'REVIEW_DUE'])
   @IsOptional()
-  alert?: 'LOW_STOCK' | 'EXPIRING' | 'EXPIRED';
+  alert?: 'LOW_STOCK' | 'EXPIRING' | 'EXPIRED' | 'REVIEW_DUE';
 }
 
 export class CreateBatchDto {
@@ -195,6 +290,28 @@ export class CreateBatchDto {
   @IsOptional()
   supplier?: string | null;
 
+  @ApiPropertyOptional({
+    enum: AssetCondition,
+    nullable: true,
+    description:
+      'Estado. Obligatorio en herramientas, equipos e insumos veterinarios no consumibles (si falta al registrar, NEW); no se admite en lo que se consume',
+  })
+  @ValidateIf((_, v) => v !== null)
+  @IsEnum(AssetCondition)
+  @IsOptional()
+  condition?: AssetCondition | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    example: 'Juan Pérez',
+    description:
+      'Quién la tiene a cargo. Solo herramientas, equipos e insumos veterinarios no consumibles',
+  })
+  @IsString()
+  @MaxLength(120)
+  @IsOptional()
+  responsible?: string | null;
+
   @ApiPropertyOptional({ nullable: true, description: 'N.º de factura o nota' })
   @IsString()
   @MaxLength(60)
@@ -219,6 +336,66 @@ export class CreateBatchDto {
 }
 
 export class UpdateBatchDto extends PartialType(CreateBatchDto) {}
+
+/**
+ * Estado y responsable de un ingreso de herramientas o equipos, sin tocar la
+ * compra (no exige permisos de compra ni de costos).
+ */
+export class UpdateBatchCustodyDto {
+  @ApiPropertyOptional({ enum: AssetCondition })
+  @IsEnum(AssetCondition)
+  @IsOptional()
+  condition?: AssetCondition;
+
+  @ApiPropertyOptional({ nullable: true, description: 'null lo quita' })
+  @IsString()
+  @MaxLength(120)
+  @IsOptional()
+  responsible?: string | null;
+}
+
+/** Revisión del estado de un ingreso de herramientas o equipos. */
+export class CreateInventoryReviewDto {
+  @ApiProperty({ example: '2026-12-28' })
+  @IsDateString({ strict: true })
+  reviewedOn: string;
+
+  @ApiProperty({ enum: AssetCondition, description: 'Estado que se encontró' })
+  @IsEnum(AssetCondition)
+  condition: AssetCondition;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'Quién la tiene a cargo. Sin el campo se conserva; null lo quita',
+  })
+  @IsString()
+  @MaxLength(120)
+  @IsOptional()
+  responsible?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, description: 'Observaciones' })
+  @IsString()
+  @MaxLength(500)
+  @IsOptional()
+  notes?: string | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Foto tomada en la revisión: id devuelto por POST /inventory/items/:id/photos',
+  })
+  @IsUUID()
+  @IsOptional()
+  photoId?: string;
+}
+
+export class UpdateItemPhotoDto {
+  @ApiPropertyOptional({ nullable: true })
+  @IsString()
+  @MaxLength(300)
+  @IsOptional()
+  description?: string | null;
+}
 
 export class CreateMovementDto {
   @ApiProperty({ enum: MovementType })

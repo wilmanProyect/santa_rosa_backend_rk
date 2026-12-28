@@ -187,12 +187,12 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `sales:override` | Comercialización | Modificar y anular ventas y pagos ajenos o pasados los 20 minutos de registrados |
 | `sales:return` | Comercialización | Registrar devoluciones de animales vendidos, con justificación, dentro del plazo de la venta |
 | `exchange-rates:manage` | Comercialización | Registrar, corregir y quitar el tipo de cambio diario del dólar (consultarlo no pide permiso) |
-| `inventory:read` | Inventario | Ver el inventario de alimentos, medicamentos, herramientas y equipos: stock, compras, movimientos y avisos (los montos exigen además `inventory:read-costs`) |
+| `inventory:read` | Inventario | Ver el inventario de alimentos, medicamentos veterinarios, insumos veterinarios, herramientas y equipos: stock, compras, movimientos y avisos (los montos exigen además `inventory:read-costs`) |
 | `inventory:read-costs` | Inventario | Ver los costos del inventario: precio de las compras, valor del stock y reporte de costos |
 | `inventory:manage` | Inventario | Crear, editar, desactivar y eliminar artículos del inventario |
 | `inventory:purchase` | Inventario | Registrar, corregir y eliminar compras (exige además `inventory:read-costs`) |
 | `inventory:move` | Inventario | Registrar y anular consumos de alimentos y medicamentos |
-| `inventory:adjust` | Inventario | Registrar y anular ajustes de conteo y bajas (pérdida, rotura, vencimiento), con motivo |
+| `inventory:adjust` | Inventario | Registrar y anular ajustes de conteo y bajas (pérdida, rotura, vencimiento), con motivo; cambiar el estado y el responsable de herramientas y equipos |
 | `indicators:read` | Indicadores | Ver el tablero de indicadores: rebaño, evolución del inventario, crecimiento y mortalidad (los costos sanitarios exigen además `health:read`) |
 | `notifications:settings` | Sistema | Configurar los controles (meses entre controles de peso y sanitarios, edad de destete) y la revisión diaria de avisos |
 
@@ -290,6 +290,14 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `GET` | [`/inventory/batches/:id/proof`](#endpoints) | `inventory:read` + `inventory:read-costs` |
 | `POST` | [`/inventory/items/:id/movements`](#endpoints) | `inventory:move` o `inventory:adjust` |
 | `DELETE` | [`/inventory/movements/:id`](#endpoints) | `inventory:move` o `inventory:adjust` |
+| `PATCH` | [`/inventory/batches/:id/custody`](#herramientas-y-equipos) | `inventory:adjust` |
+| `POST` | [`/inventory/batches/:id/reviews`](#revisión-periódica) | `inventory:adjust` |
+| `DELETE` | [`/inventory/reviews/:id`](#revisión-periódica) | `inventory:adjust` |
+| `GET` | [`/inventory/items/:id/photos`](#fotos-del-artículo) | `inventory:read` |
+| `POST` | [`/inventory/items/:id/photos`](#fotos-del-artículo) | `inventory:read` + (`inventory:manage` o `inventory:adjust`) |
+| `PATCH` | [`/inventory/photos/:id`](#fotos-del-artículo) | `inventory:read` + (`inventory:manage` o `inventory:adjust`) |
+| `PUT` | [`/inventory/photos/:id/primary`](#fotos-del-artículo) | `inventory:read` + (`inventory:manage` o `inventory:adjust`) |
+| `DELETE` | [`/inventory/photos/:id`](#fotos-del-artículo) | `inventory:read` + (`inventory:manage` o `inventory:adjust`) |
 | `GET` | [`/inventory/movements`](#endpoints) | `inventory:read` |
 | `GET` | [`/inventory/costs`](#endpoints) | `inventory:read` + `inventory:read-costs` |
 | `GET` | [`/animals/:animalId/activity`](#get-animalsanimalidactivity) | `audit:read` |
@@ -1381,7 +1389,7 @@ Historial de pesajes de cada animal. Es la **única fuente de los pesos**: el pe
 
 ## Productos veterinarios
 
-Catálogo de productos (`/veterinary-products`), base del futuro inventario veterinario (lotes, vencimientos y stock). Sin paginación, ordenado por nombre.
+Catálogo de productos (`/veterinary-products`). Cada medicamento del [inventario](#inventario) se enlaza a su producto, que guarda su tipo, categoría, principio activo, dosis y retiro; el formulario de medicamentos del inventario crea o actualiza el producto. Sin paginación, ordenado por nombre.
 
 | Método | Ruta | Permiso |
 | --- | --- | --- |
@@ -1394,7 +1402,8 @@ Catálogo de productos (`/veterinary-products`), base del futuro inventario vete
 | Campo | Tipo | Reglas |
 | --- | --- | --- |
 | `name` **\*** | string | Nombre comercial, máx. 150. Único sin distinguir mayúsculas (`409`). |
-| `category` **\*** | enum | `VACCINE`, `INTERNAL_ANTIPARASITIC`, `EXTERNAL_ANTIPARASITIC`, `ANTIBIOTIC`, `ANTI_INFLAMMATORY`, `VITAMIN_MINERAL`, `DISINFECTANT`, `OTHER`. |
+| `category` **\*** | enum | Categoría: `VACCINE` (vacuna), `INTERNAL_ANTIPARASITIC` (desparasitante interno), `EXTERNAL_ANTIPARASITIC` (antiparasitario externo), `ANTIBIOTIC`, `ANTI_INFLAMMATORY` (antiinflamatorio / analgésico), `VITAMIN_MINERAL` (vitaminas y minerales), `DISINFECTANT`, `HORMONAL` (hormonal / reproductivo), `WOUND_CARE` (cicatrizante / curabichera), `OTHER`. |
+| `dosageForm` | enum | **Tipo de medicamento** (forma): `INJECTABLE` (inyectable), `ORAL_LIQUID` (oral líquido, drench), `TABLET` (comprimido o bolo), `POWDER` (polvo, premezcla o sales), `POUR_ON`, `SPRAY` (spray o aerosol), `OINTMENT` (pomada, crema o gel), `BATH` (solución para baño o aspersión), `INTRAMAMMARY` (intramamario), `DEVICE` (implante o dispositivo, p. ej. esponja vaginal), `OTHER`. Opcional. |
 | `activeIngredient`, `concentration`, `manufacturer`, `presentation` | string | Principio activo, concentración ("1 %"), laboratorio, presentación ("Frasco 500 ml"). |
 | `doseUnit` | enum | `ML`, `G`, `MG`, `TABLET`, `DOSE`. Se usa por defecto al registrar una aplicación. |
 | `defaultRoute` | enum | `ORAL`, `SUBCUTANEOUS`, `INTRAMUSCULAR`, `INTRAVENOUS`, `TOPICAL`, `INTRANASAL`, `POUR_ON`, `IMMERSION`. |
@@ -3068,9 +3077,9 @@ Los dos piden los mismos permisos y devuelven el detalle de la venta. La comisi�
 
 ## Inventario
 
-Existencias y costo de **alimentos, medicamentos, herramientas y equipos**. Todo en `/inventory`.
+Existencias y costo de **alimentos, medicamentos veterinarios, insumos veterinarios, herramientas y equipos**. Todo en `/inventory`.
 
-- **Artículo:** lo que se guarda (balanceado, ivermectina, tijera de esquila, balanza). Tiene rubro, unidad y stock mínimo.
+- **Artículo:** lo que se guarda (balanceado, ivermectina, jeringas, tijera de esquila, balanza). Tiene rubro, unidad y stock mínimo.
 - **Compra (lote):** cada entrada de stock es un lote, con la cantidad y la medida en que se compró, el **monto total pagado**, vencimiento, n.º de lote o de serie, proveedor, factura y un **comprobante opcional**. La API calcula lo que entra al stock (en la unidad del artículo) y el costo unitario.
 - **Movimiento:** consumo, ajuste o baja. Siempre sale de un lote: así **cada salida vale lo que costó su compra**.
 - **El stock y su valor nunca se envían para editar**: la API los calcula de las compras y los movimientos.
@@ -3081,10 +3090,54 @@ Existencias y costo de **alimentos, medicamentos, herramientas y equipos**. Todo
 | Rubro | `category` | Vencimiento | Movimientos |
 | --- | --- | --- | --- |
 | Alimentos | `FEED` | Opcional | Consumo, ajustes, baja, vencido |
-| Medicamentos | `MEDICINE` | **Obligatorio** | Consumo, ajustes, baja, vencido |
+| Medicamentos veterinarios | `MEDICINE` | **Obligatorio** | Consumo, ajustes, baja, vencido |
+| Insumos veterinarios consumibles | `VET_SUPPLY` + `supplyType: CONSUMABLE` | Opcional | Consumo, ajustes, baja, vencido |
+| Insumos veterinarios: equipos, instrumental, accesorios | `VET_SUPPLY` + `supplyType` `EQUIPMENT`, `INSTRUMENT`, `ACCESSORY` | No se admite | Ajustes y baja (no se consumen) |
 | Herramientas | `TOOL` | No se admite | Ajustes y baja (no se consumen) |
 | Equipos | `EQUIPMENT` | No se admite | Ajustes y baja (no se consumen) |
 
+**Sanidad** son los dos rubros veterinarios:
+
+- **Medicamentos veterinarios** (`MEDICINE`): vacunas, desparasitantes, vitaminas, antibióticos... Cada uno se enlaza a su **producto del catálogo veterinario** (`veterinaryProduct`), que guarda el tipo de medicamento (`dosageForm`: inyectable, oral, pour-on...), la categoría (desparasitante interno, vitaminas...), principio activo, concentración, laboratorio, presentación, vía, dosis, retiro de carne y leche, especies, receta y refrigeración. Ver [Datos del medicamento](#datos-del-medicamento).
+- **Insumos veterinarios** (`VET_SUPPLY`): lo que no es medicamento. `supplyType` es **obligatorio** (y solo va en este rubro): `EQUIPMENT` (equipo veterinario: termómetro, pistola dosificadora, ecógrafo), `INSTRUMENT` (instrumental: mango de bisturí, pinzas, tijeras), `ACCESSORY` (accesorio: aplicador de aretes, bozal, botiquín) o `CONSUMABLE` (descartables: hojas de bisturí, jeringas, agujas, guantes, gasa). Con compras, no cambia entre consumible y no consumible.
+
+### Herramientas y equipos
+
+Herramientas, equipos e insumos veterinarios **no consumibles** (equipo, instrumental, accesorio) llevan, además:
+
+- **En el artículo:** `purpose`, para qué se utiliza (hasta 300; `400` en lo que se consume). `description` es su marca y modelo.
+- **En cada ingreso (compra):** `receivedOn` (fecha de ingreso), `totalPrice` (costo; si no se compró, su valor estimado o 0), `batchNumber` (n.º de serie), `purchaseQuantity` (cantidad) y:
+  - `condition` — estado, **obligatorio** (si falta al registrar: `NEW`): `NEW` (nuevo), `GOOD` (bueno), `FAIR` (regular), `NEEDS_REPAIR` (necesita reparación), `IN_REPAIR` (en reparación), `OUT_OF_SERVICE` (fuera de servicio).
+  - `responsible` — quién la tiene a cargo (texto libre, hasta 120).
+
+  En lo que se consume (alimentos, medicamentos, consumibles) `condition` y `responsible` no se admiten (`400`). Si cada unidad tiene su n.º de serie, se registra un ingreso por unidad (cantidad 1).
+- **Cambiar estado o responsable** sin tocar la compra: `PATCH /inventory/batches/:id/custody` `{ condition?, responsible? }` (`responsible: null` lo quita). Pide `inventory:adjust`, no los permisos de compra ni de costos. `400` si el ingreso ya no tiene saldo. Lo que se rompe del todo o se pierde se registra como baja (`LOSS`).
+- El artículo trae `conditions` (unidades con saldo en cada estado, p. ej. `{ "GOOD": 3, "NEEDS_REPAIR": 1 }`, o `null`) y `responsibles` (de las unidades con saldo). La lista se filtra con `condition` (artículos con unidades en ese estado) y `search` busca también en uso, responsable y n.º de serie.
+- `GET /inventory/responsibles` devuelve los responsables ya usados, para sugerirlos al escribir.
+
+Los ingresos anteriores a este cambio quedan en `GOOD`.
+
+#### Fotos del artículo
+
+Todo artículo puede tener hasta **10 fotos** (JPG, PNG o WEBP, hasta 15 MB), una de ellas **principal** (la primera que se sube; se cambia con `PUT /inventory/photos/:id/primary`).
+
+- **Obligatoria en herramientas, equipos e insumos veterinarios no consumibles:** el artículo se crea sin foto, pero `POST /inventory/items/:id/batches` responde `400` ("Agregue una foto de la herramienta o equipo antes de registrar su ingreso") hasta que tenga una. Con ingresos, no se puede borrar la última (`400`).
+- `POST /inventory/items/:id/photos` — multipart: `file` y `description?` (hasta 300). `409` con `code: "DUPLICATE_PHOTO"` si esa misma imagen ya está en el artículo; `400` si pasa de 10 o no es imagen.
+- `PATCH /inventory/photos/:id` `{ description }`; `DELETE /inventory/photos/:id` (`204`; si era la principal, pasa a serlo la más reciente).
+- Subir, editar y borrar pide `inventory:manage` **o** `inventory:adjust` (además de `inventory:read`); `403` sin ninguno.
+- Cada foto: `{ id, isPrimary, description, originalName, mimeType, sizeBytes, width, height, reviewId, reviewedOn, uploadedAt, uploadedBy, url, downloadUrl, thumbnailUrl, urlsExpireAt }`. Las URL son temporales: al vencer (`urlsExpireAt`), pida el artículo de nuevo.
+- La lista trae `primaryPhoto` (`{ id, thumbnailUrl } | null`) y `photos` (cantidad); la ficha, `photoList` (la principal primero).
+
+#### Revisión periódica
+
+Herramientas, equipos e insumos veterinarios no consumibles se **revisan** cada `reviewIntervalMonths` meses (1 a 60; por defecto 6 al crearlos; `null` = sin revisión periódica; en lo que se consume, `400`). Los artículos ya existentes quedaron en 6.
+
+- `POST /inventory/batches/:id/reviews` `{ reviewedOn, condition, responsible?, notes?, photoId? }` — registra la revisión de un ingreso con saldo: fecha (no futura ni anterior al ingreso), estado encontrado, responsable (sin el campo se conserva; `null` lo quita), observaciones (hasta 500) y una foto ya subida al artículo (`photoId`; `400` si es de otro artículo o ya está en otra revisión). **Actualiza el estado y el responsable del ingreso**, salvo que sea anterior a la última revisión. Devuelve el artículo.
+- `DELETE /inventory/reviews/:id` — anula una revisión cargada por error (`204`). No revierte el estado; la foto queda en el artículo.
+- **Próxima revisión** = última revisión (o fecha de ingreso) + el intervalo. Cada ingreso de `batchList` trae `lastReviewOn`, `nextReviewOn` y `reviewStatus` (`OK`, `DUE_SOON` si faltan 15 días o menos, `OVERDUE` si ya pasó); el artículo, `reviewIntervalMonths`, `nextReview` (la más próxima) y `overdueReviews` (ingresos vencidos).
+- La ficha trae `reviewList`: `{ id, batchId, batchNumber, reviewedOn, condition, responsible, notes, photo: { id, url, thumbnailUrl, urlsExpireAt } | null, createdAt, createdBy }`, de la más reciente a la más antigua.
+- Avisos: `alert=REVIEW_DUE` en la lista (revisión vencida o en los próximos 15 días) y `reviewDue` en `GET /inventory/summary` (`[{ itemId, name, category, nextReview, overdue }]`, con `reviewSoonDays`).
+- Fotos y revisiones quedan en la auditoría (`inventory_item_photos`, `inventory_reviews`).
 **Unidades** (`unit`): `KG`, `G`, `L`, `ML`, `M` (metros), `UNIT` (unidades), `DOSE` (dosis), `TABLET` (comprimidos), `BAG` (bolsas), `BALE` (fardos). En `UNIT`, `DOSE`, `TABLET`, `BAG` y `BALE` la cantidad debe ser **entera**; en las demás, hasta 3 decimales.
 
 **Los alimentos se llevan siempre en kg** (`400` si se crea o cambia un alimento a otra unidad). Un alimento que ya tenía compras en otra unidad antes de este cambio la conserva.
@@ -3146,16 +3199,53 @@ Opcional: foto o PDF de la factura, nota o recibo (PDF, JPG, PNG o WEBP, hasta 1
 
 Un comprobante subido que no se usa se borra al día siguiente.
 
+### Datos del medicamento
+
+Al crear o editar un medicamento (`category: "MEDICINE"`) se envía `medicine` con sus datos; la API los guarda en el producto del catálogo veterinario, en la misma operación que el artículo:
+
+- **Producto nuevo:** sin `veterinaryProductId`, `medicine` crea el producto (`medicine.category` obligatorio). Su nombre es el del artículo.
+- **Producto existente:** `veterinaryProductId` enlaza un producto del catálogo que todavía no tenga artículo (`400` si ya tiene uno o está inactivo); si además va `medicine`, lo actualiza.
+- Al editar, el producto enlazado se actualiza con `medicine` y **toma el nombre del artículo**. `409` si ya hay otro producto con ese nombre (elíjalo como `veterinaryProductId`).
+- Un medicamento nuevo necesita `medicine` o `veterinaryProductId` (`400`). Los creados antes de este cambio sin producto se pueden editar igual; al enviarles `medicine` se les crea.
+- En otros rubros no se admite ni `medicine` ni `veterinaryProductId` (`400`); al pasar un medicamento a otro rubro se quita el enlace (el producto queda en el catálogo).
+
+`medicine` acepta los campos del [producto veterinario](#productos-veterinarios) salvo `name` e `isActive`: `category`, `dosageForm`, `activeIngredient`, `concentration`, `manufacturer`, `presentation`, `doseUnit`, `defaultRoute`, `dosageInstructions`, `forSheep`, `forGoats`, `meatWithdrawalDays`, `milkWithdrawalDays`, `requiresPrescription`, `requiresRefrigeration`, `notes`. Solo cambian los enviados; los anulables aceptan `null`.
+
+```json
+{
+  "category": "MEDICINE", "name": "Ivomec", "unit": "ML", "minStock": 500,
+  "medicine": {
+    "category": "INTERNAL_ANTIPARASITIC", "dosageForm": "INJECTABLE",
+    "activeIngredient": "Ivermectina", "concentration": "1 %",
+    "manufacturer": "Boehringer Ingelheim", "presentation": "Frasco 500 ml",
+    "defaultRoute": "SUBCUTANEOUS", "doseUnit": "ML", "dosageInstructions": "1 ml cada 50 kg",
+    "meatWithdrawalDays": 35, "milkWithdrawalDays": null,
+    "requiresPrescription": false, "requiresRefrigeration": false
+  }
+}
+```
+
+Basta `inventory:manage`: el formulario del inventario escribe el catálogo sin pedir `veterinary-products:manage`.
+
 ### Artículo
 
 ```json
 {
   "id": "uuid",
   "category": "MEDICINE",
-  "name": "Ivermectina 1%",
+  "supplyType": null,           // solo insumos veterinarios: EQUIPMENT | INSTRUMENT | ACCESSORY | CONSUMABLE
+  "name": "Ivomec",
   "unit": "ML",
-  "description": "Frasco 500 ml",
-  "veterinaryProduct": { "id": "uuid", "name": "Ivomec" },   // o null; solo medicamentos
+  "description": null,          // en herramientas y equipos: marca y modelo
+  "purpose": null,              // herramientas y equipos: para qué se utiliza
+  "veterinaryProduct": {        // o null; solo medicamentos
+    "id": "uuid", "name": "Ivomec", "category": "INTERNAL_ANTIPARASITIC", "dosageForm": "INJECTABLE",
+    "activeIngredient": "Ivermectina", "concentration": "1 %", "manufacturer": "Boehringer Ingelheim",
+    "presentation": "Frasco 500 ml", "doseUnit": "ML", "defaultRoute": "SUBCUTANEOUS",
+    "dosageInstructions": "1 ml cada 50 kg", "forSheep": true, "forGoats": true,
+    "meatWithdrawalDays": 35, "milkWithdrawalDays": null,
+    "requiresPrescription": false, "requiresRefrigeration": false, "isActive": true
+  },
   "minStock": 500,              // o null
   "isActive": true,
   "stock": 450,
@@ -3168,6 +3258,13 @@ Un comprobante subido que no se usa se borra al día siguiente.
   "lastPurchase": "2026-12-01",
   "batches": 2,                 // compras registradas
   "lowStock": true,             // stock en el mínimo o por debajo
+  "conditions": null,           // herramientas y equipos: { "GOOD": 3, "NEEDS_REPAIR": 1 } (unidades con saldo)
+  "responsibles": [],           // herramientas y equipos: responsables de las unidades con saldo
+  "reviewIntervalMonths": null, // herramientas y equipos: revisar cada N meses
+  "nextReview": null,           // próxima revisión de sus ingresos con saldo
+  "overdueReviews": 0,          // ingresos con la revisión vencida
+  "primaryPhoto": null,         // { id, thumbnailUrl }
+  "photos": 0,
   "createdAt": "...", "updatedAt": "..."
 }
 ```
@@ -3186,6 +3283,8 @@ Un comprobante subido que no se usa se borra al día siguiente.
   "unitPrice": 2.5, "unitCost": 2.5, "value": 1125,
   "proof": { "fileName": "factura.pdf", "mimeType": "application/pdf", "sizeBytes": 48211 }, // o null
   "supplier": "Agrovet", "documentNumber": "F-1234", "notes": null,
+  "condition": null,      // herramientas y equipos: NEW | GOOD | FAIR | NEEDS_REPAIR | IN_REPAIR | OUT_OF_SERVICE
+  "responsible": null,    // herramientas y equipos: quién la tiene a cargo
   "movements": 1,         // si es > 0 la compra no se elimina
   "status": "OK",         // OK | EXPIRING (vence en 30 días) | EXPIRED (vencido con saldo) | EMPTY (sin saldo)
   "createdAt": "...", "createdBy": { "id": "uuid", "name": "Ana Pérez" }
@@ -3196,14 +3295,21 @@ Un comprobante subido que no se usa se borra al día siguiente.
 
 | Método | Permiso | Descripción |
 | --- | --- | --- |
-| `GET /inventory/summary` | `inventory:read` | Valor del stock (total y por rubro), cantidad de artículos y avisos: `lowStock` (artículos activos en el mínimo o debajo), `expiring` (lotes con saldo que vencen en `expiringDays` días, con `daysLeft`) y `expired` (lotes vencidos con saldo). |
-| `GET /inventory/items` | `inventory:read` | Artículos [paginados](#paginación), por rubro y nombre. Filtros: `category`, `search` (nombre o descripción), `status` (`ACTIVE` por defecto, `INACTIVE`, `ALL`), `alert` (`LOW_STOCK`, `EXPIRING`, `EXPIRED`). |
-| `GET /inventory/items/:id` | `inventory:read` | Artículo con `batchList`. |
-| `POST /inventory/items` | `inventory:manage` | `{ category, name, unit, description?, veterinaryProductId?, minStock?, isActive? }`. `409` si ya hay otro con ese nombre en el rubro. `veterinaryProductId` solo en medicamentos, uno por producto. |
+| `GET /inventory/summary` | `inventory:read` | Valor del stock (total y por rubro), cantidad de artículos y avisos: `lowStock` (artículos activos en el mínimo o debajo), `expiring` (lotes con saldo que vencen en `expiringDays` días, con `daysLeft`) , `expired` (lotes vencidos con saldo) y `reviewDue` (herramientas y equipos con la revisión vencida o próxima). |
+| `GET /inventory/items` | `inventory:read` | Artículos [paginados](#paginación), por rubro y nombre. Filtros: `category`, `supplyType` (insumos veterinarios), `productCategory` (medicamentos de esa categoría: `INTERNAL_ANTIPARASITIC`, `VITAMIN_MINERAL`...), `condition` (herramientas y equipos con unidades en ese estado), `search` (nombre, descripción, uso, responsable, n.º de serie o principio activo), `status` (`ACTIVE` por defecto, `INACTIVE`, `ALL`), `alert` (`LOW_STOCK`, `EXPIRING`, `EXPIRED`, `REVIEW_DUE`). |
+| `GET /inventory/items/:id` | `inventory:read` | Artículo con `batchList`, `photoList` y `reviewList`. |
+| `POST /inventory/items` | `inventory:manage` | `{ category, supplyType?, name, unit, description?, purpose?, reviewIntervalMonths?, veterinaryProductId?, medicine?, minStock?, isActive? }`. `409` si ya hay otro con ese nombre en el rubro. `supplyType` obligatorio en insumos veterinarios; `medicine` o `veterinaryProductId` obligatorio en medicamentos (ver [Datos del medicamento](#datos-del-medicamento)). |
 | `PATCH /inventory/items/:id` | `inventory:manage` | Lo modificado; `null` vacía. Desactivar: `{ "isActive": false }`. |
 | `DELETE /inventory/items/:id` | `inventory:manage` | `204`. Solo sin compras. |
-| `POST /inventory/items/:id/batches` | `inventory:purchase` + `inventory:read-costs` | Registra una compra: `{ receivedOn, purchaseQuantity, purchaseUnit?, kgPerUnit?, totalPrice, currency?, batchNumber?, expiresOn?, supplier?, documentNumber?, notes?, proofId? }`. Ej.: 2 quintales por Bs 500 → `{ "purchaseQuantity": 2, "purchaseUnit": "QUINTAL", "totalPrice": 500 }` (entran 92 kg a Bs 5,43478261 el kg). |
+| `POST /inventory/items/:id/batches` | `inventory:purchase` + `inventory:read-costs` | Registra una compra: `{ receivedOn, purchaseQuantity, purchaseUnit?, kgPerUnit?, totalPrice, currency?, batchNumber?, expiresOn?, supplier?, documentNumber?, notes?, proofId?, condition?, responsible? }` (`condition` y `responsible`, solo [herramientas y equipos](#herramientas-y-equipos)). Ej.: 2 quintales por Bs 500 → `{ "purchaseQuantity": 2, "purchaseUnit": "QUINTAL", "totalPrice": 500 }` (entran 92 kg a Bs 5,43478261 el kg). |
 | `PATCH /inventory/batches/:id` | `inventory:purchase` + `inventory:read-costs` | Corrige una compra (mismos campos; `proofId: null` quita el comprobante). |
+| `PATCH /inventory/batches/:id/custody` | `inventory:adjust` | Estado y responsable de un ingreso de herramientas o equipos: `{ condition?, responsible? }`. |
+| `GET /inventory/responsibles` | `inventory:read` | Responsables ya usados (sugerencias). |
+| `POST /inventory/batches/:id/reviews` | `inventory:adjust` | Revisión de un ingreso: `{ reviewedOn, condition, responsible?, notes?, photoId? }`. Ver [Revisión periódica](#revisión-periódica). |
+| `DELETE /inventory/reviews/:id` | `inventory:adjust` | Anula una revisión. |
+| `GET /inventory/items/:id/photos` | `inventory:read` | Fotos del artículo. Ver [Fotos del artículo](#fotos-del-artículo). |
+| `POST /inventory/items/:id/photos` | `inventory:manage` o `inventory:adjust` | Sube una foto (multipart: `file`, `description?`). |
+| `PATCH /inventory/photos/:id` · `PUT /inventory/photos/:id/primary` · `DELETE /inventory/photos/:id` | `inventory:manage` o `inventory:adjust` | Descripción, foto principal, eliminar. |
 | `DELETE /inventory/batches/:id` | `inventory:purchase` + `inventory:read-costs` | Elimina una compra sin movimientos (y su comprobante). |
 | `POST /inventory/purchase-proofs` | `inventory:purchase` + `inventory:read-costs` | Sube un comprobante (multipart, `file`). Ver [Comprobante de compra](#comprobante-de-compra). |
 | `GET /inventory/batches/:id/proof` | `inventory:read` + `inventory:read-costs` | Archivo del comprobante de la compra. |
@@ -3746,6 +3852,7 @@ AnimalResumen más estos campos:
   "id": "...",
   "name": "Ivomec",
   "category": "INTERNAL_ANTIPARASITIC",
+  "dosageForm": "INJECTABLE",              // null
   "activeIngredient": "Ivermectina",       // null
   "concentration": "1 %",                  // null
   "manufacturer": null,

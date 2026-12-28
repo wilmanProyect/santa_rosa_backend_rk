@@ -11,6 +11,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   StreamableFile,
   UploadedFile,
@@ -36,18 +37,25 @@ import {
   PROOF_MAX_BYTES,
 } from '../application/inventory.service';
 import {
+  ITEM_PHOTO_MAX_BYTES,
+  InventoryPhotosService,
+} from '../application/inventory-photos.service';
+import {
   CreateBatchDto,
   CreateInventoryItemDto,
   CreateMovementDto,
+  CreateInventoryReviewDto,
+  UpdateItemPhotoDto,
   InventoryCostsQueryDto,
   ListInventoryItemsQueryDto,
   ListMovementsQueryDto,
+  UpdateBatchCustodyDto,
   UpdateBatchDto,
   UpdateInventoryItemDto,
 } from '../application/inventory.dto';
 
 /**
- * Inventario de alimentos, medicamentos, herramientas y equipos. Los montos
+ * Inventario de alimentos, medicamentos veterinarios, insumos veterinarios, herramientas y equipos. Los montos
  * (costos, valor del stock) exigen además `inventory:read-costs`: sin él, la
  * API no los envía.
  */
@@ -55,7 +63,10 @@ import {
 @ApiBearerAuth()
 @Controller('inventory')
 export class InventoryController {
-  constructor(private readonly service: InventoryService) {}
+  constructor(
+    private readonly service: InventoryService,
+    private readonly photos: InventoryPhotosService,
+  ) {}
 
   @Get('summary')
   @RequirePermissions(PERMISSIONS.INVENTORY_READ)
@@ -164,6 +175,141 @@ export class InventoryController {
     @Body() dto: UpdateBatchDto,
   ) {
     return this.service.updateBatch(actor, id, dto);
+  }
+
+  @Patch('batches/:id/custody')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ, PERMISSIONS.INVENTORY_ADJUST)
+  @ApiOperation({
+    summary:
+      'Cambiar el estado o el responsable de un ingreso de herramientas o equipos',
+  })
+  updateCustody(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateBatchCustodyDto,
+  ) {
+    return this.service.updateCustody(actor, id, dto);
+  }
+
+  // ── Revisiones ──────────────────────────────────────────────────────────
+
+  @Post('batches/:id/reviews')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ, PERMISSIONS.INVENTORY_ADJUST)
+  @ApiOperation({
+    summary:
+      'Registrar la revisión del estado de un ingreso de herramientas o equipos',
+  })
+  createReview(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CreateInventoryReviewDto,
+  ) {
+    return this.service.createReview(actor, id, dto);
+  }
+
+  @Delete('reviews/:id')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ, PERMISSIONS.INVENTORY_ADJUST)
+  @ApiOperation({
+    summary:
+      'Anular una revisión cargada por error (el estado del ingreso no cambia)',
+  })
+  removeReview(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.removeReview(actor, id);
+  }
+
+  // ── Fotos ───────────────────────────────────────────────────────────────
+
+  @Get('items/:id/photos')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ)
+  @ApiOperation({ summary: 'Fotos del artículo (URL temporales)' })
+  listPhotos(@Param('id', ParseUUIDPipe) id: string) {
+    return this.photos.list(id);
+  }
+
+  @Post('items/:id/photos')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: ITEM_PHOTO_MAX_BYTES, files: 1 },
+      defParamCharset: 'utf8',
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: { type: 'string', format: 'binary' },
+        description: { type: 'string', maxLength: 300 },
+      },
+    },
+  })
+  @ApiOperation({
+    summary:
+      'Subir una foto del artículo (JPG, PNG o WEBP, máx. 15 MB). Pide inventory:manage o inventory:adjust',
+  })
+  uploadPhoto(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file: UploadedFileData | undefined,
+    @Body() body: UpdateItemPhotoDto,
+  ) {
+    if (!file) {
+      throw new BadRequestException('Adjunte la foto en el campo "file"');
+    }
+    return this.photos.upload(
+      actor,
+      id,
+      { content: file.buffer, originalName: file.originalname },
+      body.description ?? null,
+    );
+  }
+
+  @Patch('photos/:id')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ)
+  @ApiOperation({ summary: 'Cambiar la descripción de una foto' })
+  updatePhoto(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateItemPhotoDto,
+  ) {
+    return this.photos.update(actor, id, dto.description ?? null);
+  }
+
+  @Put('photos/:id/primary')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ)
+  @ApiOperation({ summary: 'Marcar la foto principal del artículo' })
+  setPrimaryPhoto(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.photos.setPrimary(actor, id);
+  }
+
+  @Delete('photos/:id')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ)
+  @ApiOperation({
+    summary:
+      'Eliminar una foto (una herramienta o equipo con ingresos no se queda sin ninguna)',
+  })
+  removePhoto(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.photos.remove(actor, id);
+  }
+
+  @Get('responsibles')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ)
+  @ApiOperation({
+    summary: 'Responsables ya usados en herramientas y equipos (sugerencias)',
+  })
+  responsibles(): Promise<string[]> {
+    return this.service.responsibles();
   }
 
   @Delete('batches/:id')

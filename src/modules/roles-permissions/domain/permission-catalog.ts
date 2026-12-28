@@ -417,7 +417,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     code: PERMISSIONS.INVENTORY_READ,
     module: 'Inventario',
     description:
-      'Ver el inventario de alimentos, medicamentos, herramientas y equipos: stock, compras, movimientos y avisos (los montos exigen además inventory:read-costs)',
+      'Ver el inventario de alimentos, medicamentos veterinarios, insumos veterinarios, herramientas y equipos: stock, compras, movimientos y avisos (los montos exigen además inventory:read-costs)',
   },
   {
     code: PERMISSIONS.INVENTORY_READ_COSTS,
@@ -429,7 +429,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     code: PERMISSIONS.INVENTORY_MANAGE,
     module: 'Inventario',
     description:
-      'Crear, editar, desactivar y eliminar artículos del inventario',
+      'Crear, editar, desactivar y eliminar artículos del inventario, y sus fotos',
   },
   {
     code: PERMISSIONS.INVENTORY_PURCHASE,
@@ -446,7 +446,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     code: PERMISSIONS.INVENTORY_ADJUST,
     module: 'Inventario',
     description:
-      'Registrar y anular ajustes de conteo y bajas (pérdida, rotura, vencimiento), con motivo',
+      'Registrar y anular ajustes de conteo y bajas (pérdida, rotura, vencimiento), con motivo; cambiar el estado y el responsable de herramientas y equipos, registrar sus revisiones y subir fotos',
   },
 
   {

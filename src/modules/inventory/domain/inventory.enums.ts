@@ -2,12 +2,47 @@
 export enum InventoryCategory {
   /** Alimentos: balanceado, heno, sales minerales, suplementos. */
   FEED = 'FEED',
-  /** Medicamentos e insumos veterinarios (vacunas, antiparasitarios...). */
+  /**
+   * Medicamentos veterinarios (vacunas, desparasitantes, vitaminas...). Sus
+   * datos (tipo, categoría, principio activo, retiro) están en el catálogo
+   * de productos veterinarios, al que cada medicamento se enlaza.
+   */
   MEDICINE = 'MEDICINE',
+  /**
+   * Insumos veterinarios: equipos, instrumental, accesorios y consumibles
+   * (bisturí, jeringas, agujas, guantes). Ver `VetSupplyType`.
+   */
+  VET_SUPPLY = 'VET_SUPPLY',
   /** Herramientas: de mano, de esquila, de manejo. */
   TOOL = 'TOOL',
   /** Equipos: balanzas, bebederos, motobombas, maquinaria. */
   EQUIPMENT = 'EQUIPMENT',
+}
+
+/** Tipo de insumo veterinario. */
+export enum VetSupplyType {
+  /** Equipo veterinario: termómetro, pistola dosificadora, ecógrafo. */
+  EQUIPMENT = 'EQUIPMENT',
+  /** Instrumental: mango de bisturí, pinzas, tijeras, descornador. */
+  INSTRUMENT = 'INSTRUMENT',
+  /** Accesorios: aplicador de aretes, bozal, botiquín. */
+  ACCESSORY = 'ACCESSORY',
+  /** Consumibles descartables: hojas de bisturí, jeringas, agujas, guantes, gasa. */
+  CONSUMABLE = 'CONSUMABLE',
+}
+
+/**
+ * Estado de una herramienta o equipo (de cada ingreso). Lo llevan los artículos
+ * que no se consumen: herramientas, equipos y los insumos veterinarios que no
+ * son consumibles.
+ */
+export enum AssetCondition {
+  NEW = 'NEW',
+  GOOD = 'GOOD',
+  FAIR = 'FAIR',
+  NEEDS_REPAIR = 'NEEDS_REPAIR',
+  IN_REPAIR = 'IN_REPAIR',
+  OUT_OF_SERVICE = 'OUT_OF_SERVICE',
 }
 
 /** Unidad en que se cuenta el artículo. */
@@ -103,6 +138,15 @@ export const PURCHASE = 'PURCHASE';
 export const INCOMING: ReadonlySet<MovementType> = new Set([
   MovementType.ADJUSTMENT_IN,
 ]);
+
+/** Revisión periódica de herramientas y equipos: meses por defecto y tope. */
+export const REVIEW_INTERVAL_DEFAULT = 6;
+export const REVIEW_INTERVAL_MAX = 60;
+/** Días antes de la fecha de revisión en que se avisa como "próxima". */
+export const REVIEW_SOON_DAYS = 15;
+
+/** Fotos por artículo. */
+export const MAX_ITEM_PHOTOS = 10;
 
 /** Días antes del vencimiento en que un lote se avisa como "por vencer". */
 export const EXPIRING_DAYS = 30;

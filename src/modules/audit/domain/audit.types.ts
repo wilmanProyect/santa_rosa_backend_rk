@@ -44,6 +44,8 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   inventory_items: 'Artículo del inventario',
   inventory_batches: 'Compra de inventario',
   inventory_movements: 'Movimiento de inventario',
+  inventory_reviews: 'Revisión de herramienta o equipo',
+  inventory_item_photos: 'Foto de artículo del inventario',
   areas: 'Área',
   breeds: 'Raza',
   animal_colors: 'Color',

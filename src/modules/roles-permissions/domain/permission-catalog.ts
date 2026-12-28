@@ -440,7 +440,8 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   {
     code: PERMISSIONS.INVENTORY_MOVE,
     module: 'Inventario',
-    description: 'Registrar y anular consumos de alimentos y medicamentos',
+    description:
+      'Registrar y anular consumos de alimentos, medicamentos e insumos, también por corral',
   },
   {
     code: PERMISSIONS.INVENTORY_ADJUST,

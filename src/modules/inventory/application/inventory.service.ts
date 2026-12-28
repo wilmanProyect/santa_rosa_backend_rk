@@ -106,9 +106,10 @@ const COST_FIELDS = new Set([
   'losses',
   'adjustmentsIn',
   'currency',
+  'costPerAnimal',
 ]);
 
-function hideCosts<T>(data: T): T {
+export function hideCosts<T>(data: T): T {
   if (Array.isArray(data)) return data.map(hideCosts) as T;
   if (data && typeof data === 'object' && !(data instanceof Date)) {
     return Object.fromEntries(
@@ -980,6 +981,11 @@ export class InventoryService {
         throw new NotFoundException('Movimiento no encontrado');
       const { itemId } = rows[0];
       this.assertCanMove(actor, rows[0].type);
+      if (rows[0].penConsumptionId) {
+        throw new DomainError(
+          'Este consumo es parte de un consumo por corral: anúlelo o corríjalo desde allí',
+        );
+      }
       await this.repository.lockItem(tx, itemId);
       for (const row of rows.filter((r) => INCOMING.has(r.type))) {
         const batch = (await this.repository.findBatch(row.batchId, tx))!;

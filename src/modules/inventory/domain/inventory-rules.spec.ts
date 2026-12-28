@@ -20,6 +20,9 @@ import {
   toStockQuantity,
   unitAmount,
   valueOf,
+  assertPenLines,
+  costPerAnimal,
+  quantityPerAnimal,
 } from './inventory-rules';
 import {
   AssetCondition,
@@ -375,5 +378,19 @@ describe('revisión periódica de herramientas y equipos', () => {
     expect(() =>
       assertReviewDate('2025-12-31', '2026-01-01', '2026-12-28'),
     ).toThrow('no puede ser anterior');
+  });
+});
+
+describe('consumo por corral', () => {
+  it('cada producto en una sola línea', () => {
+    expect(() => assertPenLines(['a', 'b'])).not.toThrow();
+    expect(() => assertPenLines(['a', 'b', 'a'])).toThrow('repetido');
+  });
+
+  it('cantidad y costo por animal', () => {
+    expect(quantityPerAnimal(100, 40)).toBe(2.5);
+    expect(quantityPerAnimal(10, 3)).toBe(3.333);
+    expect(costPerAnimal(250, 40)).toBe(6.25);
+    expect(costPerAnimal(100, 3)).toBe(33.33);
   });
 });

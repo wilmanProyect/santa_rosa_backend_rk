@@ -299,6 +299,12 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `PUT` | [`/inventory/photos/:id/primary`](#fotos-del-artículo) | `inventory:read` + (`inventory:manage` o `inventory:adjust`) |
 | `DELETE` | [`/inventory/photos/:id`](#fotos-del-artículo) | `inventory:read` + (`inventory:manage` o `inventory:adjust`) |
 | `GET` | [`/inventory/movements`](#endpoints) | `inventory:read` |
+| `GET` | [`/inventory/pen-consumptions`](#consumo-por-corral) | `inventory:read` |
+| `GET` | [`/inventory/pen-consumptions/headcount`](#consumo-por-corral) | `inventory:read` |
+| `GET` | [`/inventory/pen-consumptions/:id`](#consumo-por-corral) | `inventory:read` |
+| `POST` | [`/inventory/pen-consumptions`](#consumo-por-corral) | `inventory:read` + `inventory:move` |
+| `PATCH` | [`/inventory/pen-consumptions/:id`](#consumo-por-corral) | `inventory:read` + `inventory:move` |
+| `DELETE` | [`/inventory/pen-consumptions/:id`](#consumo-por-corral) | `inventory:read` + `inventory:move` |
 | `GET` | [`/inventory/costs`](#endpoints) | `inventory:read` + `inventory:read-costs` |
 | `GET` | [`/animals/:animalId/activity`](#get-animalsanimalidactivity) | `audit:read` |
 | `POST` | [`/users`](#post-users) | `users:create` |
@@ -3138,6 +3144,23 @@ Herramientas, equipos e insumos veterinarios no consumibles se **revisan** cada 
 - La ficha trae `reviewList`: `{ id, batchId, batchNumber, reviewedOn, condition, responsible, notes, photo: { id, url, thumbnailUrl, urlsExpireAt } | null, createdAt, createdBy }`, de la más reciente a la más antigua.
 - Avisos: `alert=REVIEW_DUE` en la lista (revisión vencida o en los próximos 15 días) y `reviewDue` en `GET /inventory/summary` (`[{ itemId, name, category, nextReview, overdue }]`, con `reviewSoonDays`).
 - Fotos y revisiones quedan en la auditoría (`inventory_item_photos`, `inventory_reviews`).
+
+#### Consumo por corral
+
+Varios productos dados a **un corral** en una fecha (la ración, sales, un desparasitante en el agua), para saber el **costo por animal**. Cada producto sale como un consumo normal (`CONSUMPTION`, primero lo que vence antes, al costo de su compra) con el corral como `location`, y queda ligado al registro: aparece en `GET /inventory/movements` con `penConsumptionId` y cuenta en el reporte de costos por ubicación.
+
+- `GET /inventory/pen-consumptions/headcount?locationId=&date=` → `{ location: { id, name, type }, date, animals }`: los animales que había en el corral ese día (entraron ese día o antes y no habían salido). `400` si la fecha es futura o el corral no existe.
+- `POST /inventory/pen-consumptions` `{ locationId, date, animalCount?, notes?, lines: [{ itemId, quantity }] }` (`201`, devuelve el detalle):
+  - `lines`: de 1 a 30 productos, **uno por línea** (`400` "Hay un producto repetido"). Solo lo que se consume: alimentos, medicamentos e insumos veterinarios consumibles. `quantity` en la unidad del artículo.
+  - `animalCount`: los animales que comieron. **Sin el campo, los que cuenta el sistema** ese día; si el corral no tenía animales, `400` ("indique cuántos animales comieron"). Se guardan los dos: `countedAnimals` (el conteo) y `animalCount` (lo que se usa para el costo por animal).
+  - Todo o nada: si a un producto le falta stock, `400` con su nombre adelante ("Heno: Stock insuficiente al …") y no se descuenta nada.
+  - Fecha no futura; corral existente y activo.
+- `GET /inventory/pen-consumptions` — [paginado](#paginación), del más reciente al más antiguo. Filtros: `locationId`, `itemId` (registros que incluyen ese producto), `from`, `to`. Además de `items` trae `totals: { records, animalCount, totalCost, costPerAnimal }` del filtro completo; `costPerAnimal` es la **suma** del costo por animal de cada registro (lo que costó cada animal del corral en el período: tiene sentido filtrando un corral).
+- Cada registro: `{ id, date, location, animalCount, countedAnimals, notes, products, productNames, totalCost, costPerAnimal, createdAt, createdBy, updatedAt }`.
+- `GET /inventory/pen-consumptions/:id` agrega `lines`: `{ itemId, name, category, unit, quantity, quantityPerAnimal, cost, costPerAnimal, batches: [{ batchId, batchNumber, expiresOn, quantity, unitCost }] }`.
+- `PATCH /inventory/pen-consumptions/:id` `{ animalCount?, notes? }` — corrige los animales (cambia el costo por animal) o las observaciones. Los productos no se editan.
+- `DELETE /inventory/pen-consumptions/:id` — anula el registro (`204`): sus consumos se borran y el stock vuelve a sus compras. Un consumo del registro **no** se anula suelto con `DELETE /inventory/movements/:id` (`400`).
+- Sin `inventory:read-costs` no se envían `totalCost`, `costPerAnimal`, `cost` ni `unitCost`. Queda en la auditoría (`inventory_pen_consumptions`).
 **Unidades** (`unit`): `KG`, `G`, `L`, `ML`, `M` (metros), `UNIT` (unidades), `DOSE` (dosis), `TABLET` (comprimidos), `BAG` (bolsas), `BALE` (fardos). En `UNIT`, `DOSE`, `TABLET`, `BAG` y `BALE` la cantidad debe ser **entera**; en las demás, hasta 3 decimales.
 
 **Los alimentos se llevan siempre en kg** (`400` si se crea o cambia un alimento a otra unidad). Un alimento que ya tenía compras en otra unidad antes de este cambio la conserva.
@@ -3317,6 +3340,8 @@ Basta `inventory:manage`: el formulario del inventario escribe el catálogo sin 
 | `DELETE /inventory/movements/:id` | Igual que al registrarlo | Anula el movimiento; si se repartió entre lotes, **toda la operación**. Un ajuste a favor del que ya se usó parte no se anula (`400`). |
 | `GET /inventory/movements` | `inventory:read` | Historial [paginado](#paginación) de compras y movimientos, del más reciente al más antiguo. Filtros: `itemId`, `category`, `type` (incluye `PURCHASE`), `from`, `to`. |
 | `GET /inventory/costs` | `inventory:read` + `inventory:read-costs` | Reporte de costos del período (`from` y `to` obligatorios, `category` opcional). |
+| `GET /inventory/pen-consumptions` · `GET /inventory/pen-consumptions/:id` · `GET /inventory/pen-consumptions/headcount` | `inventory:read` | Consumos por corral, su detalle y los animales del corral en una fecha. Ver [Consumo por corral](#consumo-por-corral). |
+| `POST` · `PATCH` · `DELETE /inventory/pen-consumptions[/:id]` | `inventory:move` | Registrar varios productos en un corral, corregir los animales, anular. |
 
 Las compras, los movimientos y los cambios de compras y artículos devuelven el **artículo actualizado** (con `batchList`). El eliminar artículo responde `204`.
 

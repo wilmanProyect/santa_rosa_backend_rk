@@ -319,6 +319,8 @@ export interface MovementData {
   notes: string | null;
   locationId: string | null;
   groupId: string | null;
+  /** Consumo por corral al que pertenece, si lo hay. */
+  penConsumptionId?: string | null;
 }
 
 export interface MovementRow {
@@ -339,6 +341,8 @@ export interface MovementRow {
   notes: string | null;
   location: { id: string; name: string } | null;
   group: { id: string; name: string } | null;
+  /** Consumo por corral al que pertenece (se anula desde allí). */
+  penConsumptionId: string | null;
   supplier: string | null;
   documentNumber: string | null;
   currency: Currency | null;
@@ -882,8 +886,9 @@ export class InventoryRepository {
     for (const m of rows) {
       await tx.query(
         `INSERT INTO inventory_movements (id, operation_id, item_id, batch_id, type, quantity, date,
-                                          reason, notes, location_id, group_id, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)`,
+                                          reason, notes, location_id, group_id, pen_consumption_id,
+                                          created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)`,
         [
           new UUID().getValue(),
           m.operationId,
@@ -896,6 +901,7 @@ export class InventoryRepository {
           m.notes,
           m.locationId,
           m.groupId,
+          m.penConsumptionId ?? null,
           actorId,
         ],
       );
@@ -913,10 +919,12 @@ export class InventoryRepository {
       batchId: string;
       type: MovementType;
       quantity: number;
+      penConsumptionId: string | null;
     }[]
   > {
     return tx.query(
-      `SELECT m.id, m.item_id AS "itemId", m.batch_id AS "batchId", m.type, m.quantity::float8 AS quantity
+      `SELECT m.id, m.item_id AS "itemId", m.batch_id AS "batchId", m.type, m.quantity::float8 AS quantity,
+              m.pen_consumption_id AS "penConsumptionId"
          FROM inventory_movements m
         WHERE m.operation_id = (SELECT operation_id FROM inventory_movements WHERE id = $1)`,
       [movementId],
@@ -948,14 +956,15 @@ export class InventoryRepository {
       FROM (
         SELECT b.id, NULL::uuid AS operation_id, 'PURCHASE' AS type, b.received_on AS date,
                b.item_id, b.id AS batch_id, b.quantity, NULL::varchar AS reason, b.notes,
-               NULL::uuid AS location_id, NULL::uuid AS group_id, b.supplier, b.document_number,
+               NULL::uuid AS location_id, NULL::uuid AS group_id, NULL::uuid AS pen_consumption_id,
+               b.supplier, b.document_number,
                b.currency, b.unit_price, b.exchange_rate, b.purchase_quantity, b.purchase_unit,
                b.kg_per_unit, b.total_price, b.total_cost, b.proof_id IS NOT NULL AS has_proof,
                b.created_at, b.created_by
           FROM inventory_batches b
         UNION ALL
         SELECT m.id, m.operation_id, m.type, m.date, m.item_id, m.batch_id, m.quantity, m.reason,
-               m.notes, m.location_id, m.group_id, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+               m.notes, m.location_id, m.group_id, m.pen_consumption_id, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                NULL, NULL, NULL, false, m.created_at, m.created_by
           FROM inventory_movements m
       ) x
@@ -978,7 +987,7 @@ export class InventoryRepository {
               x.reason, x.notes,
               CASE WHEN l.id IS NOT NULL THEN json_build_object('id', l.id, 'name', l.name) END AS location,
               CASE WHEN g.id IS NOT NULL THEN json_build_object('id', g.id, 'name', g.name) END AS "group",
-              x.supplier, x.document_number AS "documentNumber", x.currency,
+              x.pen_consumption_id AS "penConsumptionId", x.supplier, x.document_number AS "documentNumber", x.currency,
               x.unit_price::float8 AS "unitPrice", x.exchange_rate::float8 AS "exchangeRate",
               x.purchase_quantity::float8 AS "purchaseQuantity", x.purchase_unit AS "purchaseUnit",
               x.kg_per_unit::float8 AS "kgPerUnit", x.total_price::float8 AS "totalPrice",

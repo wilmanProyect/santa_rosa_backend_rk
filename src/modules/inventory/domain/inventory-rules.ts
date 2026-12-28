@@ -466,5 +466,22 @@ export function assertBatchMovement(
 }
 
 /** Valor en Bs de un saldo o una salida. */
+/** Consumo por corral: cada producto va en una sola línea. */
+export function assertPenLines(itemIds: string[]): void {
+  if (new Set(itemIds).size !== itemIds.length) {
+    throw new DomainError(
+      'Hay un producto repetido: junte sus cantidades en una sola línea',
+    );
+  }
+}
+
+/** Cuánto le toca a cada animal (cantidad con 3 decimales). */
+export const quantityPerAnimal = (quantity: number, animals: number) =>
+  fromMilli(Math.round(toMilli(quantity) / animals));
+
+/** Costo por animal, redondeado a centavos. */
+export const costPerAnimal = (cost: number, animals: number) =>
+  roundMoney(cost / animals);
+
 export const valueOf = (quantity: number, unitCost: number) =>
   roundMoney(quantity * unitCost);

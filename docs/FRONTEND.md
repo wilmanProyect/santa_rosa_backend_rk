@@ -3273,6 +3273,7 @@ Existencias y costo de alimentos, medicamentos veterinarios, insumos veterinario
 - **El stock nunca se edita:** no hay campo "stock" en el formulario del artículo. Se cambia con una compra, un consumo, un ajuste o una baja.
 - **Sanidad = dos rubros:** **Medicamentos veterinarios** (`MEDICINE`) e **Insumos veterinarios** (`VET_SUPPLY`: equipos, instrumental, accesorios y consumibles como bisturí, jeringas, guantes). Son distintos de alimentos, herramientas y equipos.
 - **Lo que se consume:** alimentos, medicamentos y los insumos veterinarios **consumibles** (`supplyType: CONSUMABLE`). Herramientas, equipos y los insumos veterinarios que no son consumibles no se consumen ni vencen: no muestre "Registrar consumo" ni "Vencido", ni el campo de vencimiento en sus compras.
+- **Consumo por corral:** varios productos dados a un corral en una fecha; cada uno es un consumo normal y el registro guarda los animales que había (contados por el sistema o corregidos) para el **costo por animal**. Lo usará el tablero de indicadores.
 - **Herramientas y equipos** (también los insumos veterinarios no consumibles): el artículo lleva **uso** (`purpose`, para qué se utiliza) y marca y modelo (`description`); cada **ingreso** (compra) lleva fecha de ingreso, costo, n.º de serie, cantidad, **estado** (`condition`, obligatorio) y **responsable** (`responsible`). El estado y el responsable se cambian sin tocar la compra con `PATCH /inventory/batches/:id/custody` (`inventory:adjust`).
 - **Fotos:** todo artículo puede tener hasta 10, una principal. En herramientas, equipos e insumos veterinarios no consumibles son **obligatorias antes del primer ingreso**: deshabilite "Registrar ingreso" y muestre "Falta la foto" mientras `photos === 0`. Subir, cambiar y borrar: `inventory:manage` o `inventory:adjust`.
 - **Revisión periódica** (los mismos durables): cada `reviewIntervalMonths` meses (por defecto 6; vacío = sin revisión) se revisa cada ingreso con saldo. La revisión registra fecha, estado encontrado, responsable, observaciones y una foto opcional, y **actualiza el estado** del ingreso. Avise las vencidas y las próximas (15 días).
@@ -3400,7 +3401,8 @@ export interface InventoryBatch {
 | --- | --- | --- |
 | **Inventario** | `GET /inventory/summary`, `GET /inventory/items` | Tarjetas por rubro (artículos, valor del stock, avisos). Avisos: bajo el mínimo, por vencer, vencidos con saldo. Tabla: nombre, rubro, stock con su unidad, mínimo, valor, próximo vencimiento, etiquetas "Bajo mínimo", "Por vencer", "Vencido". Filtros: rubro (pestañas: Todos, Alimentos, Medicamentos veterinarios, Insumos veterinarios, Herramientas, Equipos), texto (también busca el principio activo), estado, aviso; en medicamentos, la categoría (`productCategory`); en insumos veterinarios, el tipo (`supplyType`); en herramientas, equipos e insumos veterinarios, el estado de las unidades (`condition`). En medicamentos muestre categoría, tipo y principio activo bajo el nombre; en herramientas y equipos, el uso, las unidades por estado y los responsables. Botón "Nuevo artículo". |
 | **Ficha del artículo** | `GET /inventory/items/:id` | Datos, stock, valor y costo promedio; en medicamentos, la ficha del medicamento (tipo, categoría, principio activo y concentración, laboratorio, presentación, vía y dosis, retiro de carne y leche, especies, receta, refrigeración); en insumos veterinarios, su tipo; en herramientas y equipos, marca y modelo, uso, unidades por estado y responsables, y la tabla se llama **Ingresos** (fecha de ingreso, n.º de serie, saldo, costo, estado con su responsable y el botón "Estado y responsable"); tabla de compras con saldo, vencimiento y estado; historial (`GET /inventory/movements?itemId=`). Botones: Registrar compra, Registrar consumo, Ajuste o baja, Editar, Desactivar. |
-| **Movimientos** | `GET /inventory/movements` | Historial general con filtros de rubro, tipo y período. Anular (con confirmación: si se repartió entre lotes se anula todo). |
+| **Movimientos** | `GET /inventory/movements` | Historial general con filtros de rubro, tipo y período. Anular (con confirmación: si se repartió entre lotes se anula todo). Los consumos con `penConsumptionId` dicen "Consumo por corral: …" y no se anulan sueltos. |
+| **Por corral** | `GET /inventory/pen-consumptions` | Pestaña del inventario. Filtros: corral y período. Tarjetas con `totals` (registros, costo total y, con un corral elegido, el costo acumulado por animal). Tabla: fecha y corral, animales ("contados N" si se corrigió), productos, costo y costo por animal. Al hacer clic, el detalle. Botón "Registrar consumo por corral" (`inventory:move`). |
 | **Costos** | `GET /inventory/costs` | Solo con `inventory:read-costs`. Período, rubro; totales, por rubro, por mes, por artículo y por ubicación o lote de manejo. |
 
 ### 24.4 Formularios
@@ -3420,6 +3422,8 @@ export interface InventoryBatch {
 - **Tabla de compras:** saldo, lo que entró ("de 500 kg") y lo que se compró si fue en otra medida ("20 fardos de 25 kg", "2 quintales"); costo: total pagado y costo por unidad.
 - **Consumo:** cantidad (con el stock disponible al lado), fecha, lote (opcional: "Automático: primero el que vence antes"; no liste lotes vencidos ni agotados), ubicación y lote de manejo opcionales.
 - **Ajuste o baja:** tipo (los que admite el rubro), cantidad, fecha, lote (obligatorio en ajuste a favor y vencido), motivo obligatorio.
+- **Consumo por corral:** corral (activos, con los animales de hoy), fecha (hoy por defecto), "Animales que comieron" (vacío = los que cuenta `GET /inventory/pen-consumptions/headcount`; muestre "El sistema cuenta N animales…" y deje escribir otro número), líneas de productos (alimentos, medicamentos e insumos consumibles con stock, agrupados por rubro; un producto no se repite) con su cantidad, cuánto toca por animal y, con costos, el estimado al costo promedio; total estimado y por animal; observaciones. "Agregar producto" hasta 30.
+- **Detalle del consumo por corral:** datos, tabla de productos (cantidad, por animal, costo, costo por animal, total) y botones "Repetir" (abre el formulario con el mismo corral y productos), "Corregir animales" (`PATCH`, con observaciones) y "Anular" (`DELETE`, el stock vuelve). Si un producto está mal: anular y registrar de nuevo.
 - Valide en el formulario lo mismo que la API: cantidades enteras en unidades por pieza, sin fechas futuras, no más que el saldo. Muestre el `message` del `400` igual.
 
 ### 24.5 Permisos
@@ -3430,7 +3434,7 @@ export interface InventoryBatch {
 | `inventory:read-costs` | Montos, columna de valor y pantalla Costos |
 | `inventory:manage` | Crear, editar, desactivar y eliminar artículos |
 | `inventory:purchase` (+ `read-costs`) | Registrar, corregir y eliminar compras |
-| `inventory:move` | Registrar y anular consumos |
+| `inventory:move` | Registrar y anular consumos, también los consumos por corral |
 | `inventory:adjust` | Registrar y anular ajustes y bajas; cambiar el estado y el responsable de herramientas y equipos |
 
 ## 25. Orden sugerido de implementación

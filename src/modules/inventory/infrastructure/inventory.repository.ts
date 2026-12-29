@@ -51,7 +51,8 @@ const ITEM_STOCK = `
            COUNT(*) FILTER (WHERE remaining > 0 AND expires_on BETWEEN $1::date AND $1::date + ${EXPIRING_DAYS}) AS expiring,
            COUNT(*) FILTER (WHERE remaining > 0 AND expires_on < $1::date) AS expired,
            COALESCE(SUM(remaining) FILTER (WHERE expires_on < $1::date), 0) AS expired_qty,
-           MAX(received_on) AS last_purchase,
+           MAX(received_on) FILTER (WHERE NOT EXISTS (
+             SELECT 1 FROM inventory_productions pr WHERE pr.output_batch_id = bs.id)) AS last_purchase,
            COUNT(*) AS batches
       FROM bs GROUP BY item_id),
   cond AS (
@@ -210,6 +211,8 @@ export interface BatchRow extends BatchStock {
   responsible: string | null;
   /** Última revisión del ingreso. */
   lastReviewOn: string | null;
+  /** Lote que entró por una elaboración: se anula desde ella, no se corrige como compra. */
+  productionId: string | null;
   movements: number;
   createdAt: Date;
   createdBy: { id: string; name: string } | null;
@@ -230,6 +233,7 @@ const BATCH_SELECT = `
          b.supplier, b.document_number AS "documentNumber", b.notes,
          b.condition, b.responsible,
          (SELECT MAX(rv.reviewed_on)::text FROM inventory_reviews rv WHERE rv.batch_id = b.id) AS "lastReviewOn",
+         (SELECT pr.id FROM inventory_productions pr WHERE pr.output_batch_id = b.id) AS "productionId",
          (SELECT COUNT(*) FROM inventory_movements m WHERE m.batch_id = b.id)::int AS movements,
          b.created_at AS "createdAt", ${ACTOR('u')} AS "createdBy"
     FROM (${BATCH_STOCK}) b
@@ -321,12 +325,14 @@ export interface MovementData {
   groupId: string | null;
   /** Consumo por corral al que pertenece, si lo hay. */
   penConsumptionId?: string | null;
+  /** Elaboración a la que salió el insumo (`PRODUCTION`). */
+  productionId?: string | null;
 }
 
 export interface MovementRow {
   id: string;
   operationId: string | null;
-  type: MovementType | 'PURCHASE';
+  type: MovementType | 'PURCHASE' | 'PRODUCED';
   date: string;
   item: {
     id: string;
@@ -343,6 +349,8 @@ export interface MovementRow {
   group: { id: string; name: string } | null;
   /** Consumo por corral al que pertenece (se anula desde allí). */
   penConsumptionId: string | null;
+  /** Elaboración: la del insumo que salió (`PRODUCTION`) o la que dio el lote (`PRODUCED`). */
+  productionId: string | null;
   supplier: string | null;
   documentNumber: string | null;
   currency: Currency | null;
@@ -373,7 +381,7 @@ export interface CostRow {
   category: InventoryCategory;
   unit: InventoryUnit;
   month: string;
-  type: MovementType | 'PURCHASE';
+  type: MovementType | 'PURCHASE' | 'PRODUCED';
   locationId: string | null;
   locationName: string | null;
   groupId: string | null;
@@ -887,8 +895,8 @@ export class InventoryRepository {
       await tx.query(
         `INSERT INTO inventory_movements (id, operation_id, item_id, batch_id, type, quantity, date,
                                           reason, notes, location_id, group_id, pen_consumption_id,
-                                          created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)`,
+                                          production_id, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
         [
           new UUID().getValue(),
           m.operationId,
@@ -902,6 +910,7 @@ export class InventoryRepository {
           m.locationId,
           m.groupId,
           m.penConsumptionId ?? null,
+          m.productionId ?? null,
           actorId,
         ],
       );
@@ -920,11 +929,12 @@ export class InventoryRepository {
       type: MovementType;
       quantity: number;
       penConsumptionId: string | null;
+      productionId: string | null;
     }[]
   > {
     return tx.query(
       `SELECT m.id, m.item_id AS "itemId", m.batch_id AS "batchId", m.type, m.quantity::float8 AS quantity,
-              m.pen_consumption_id AS "penConsumptionId"
+              m.pen_consumption_id AS "penConsumptionId", m.production_id AS "productionId"
          FROM inventory_movements m
         WHERE m.operation_id = (SELECT operation_id FROM inventory_movements WHERE id = $1)`,
       [movementId],
@@ -954,17 +964,21 @@ export class InventoryRepository {
 
     const from = `
       FROM (
-        SELECT b.id, NULL::uuid AS operation_id, 'PURCHASE' AS type, b.received_on AS date,
+        SELECT b.id, NULL::uuid AS operation_id,
+               CASE WHEN pr.id IS NOT NULL THEN 'PRODUCED' ELSE 'PURCHASE' END AS type,
+               b.received_on AS date,
                b.item_id, b.id AS batch_id, b.quantity, NULL::varchar AS reason, b.notes,
                NULL::uuid AS location_id, NULL::uuid AS group_id, NULL::uuid AS pen_consumption_id,
-               b.supplier, b.document_number,
+               pr.id AS production_id, b.supplier, b.document_number,
                b.currency, b.unit_price, b.exchange_rate, b.purchase_quantity, b.purchase_unit,
                b.kg_per_unit, b.total_price, b.total_cost, b.proof_id IS NOT NULL AS has_proof,
                b.created_at, b.created_by
           FROM inventory_batches b
+          LEFT JOIN inventory_productions pr ON pr.output_batch_id = b.id
         UNION ALL
         SELECT m.id, m.operation_id, m.type, m.date, m.item_id, m.batch_id, m.quantity, m.reason,
-               m.notes, m.location_id, m.group_id, m.pen_consumption_id, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+               m.notes, m.location_id, m.group_id, m.pen_consumption_id, m.production_id,
+               NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                NULL, NULL, NULL, false, m.created_at, m.created_by
           FROM inventory_movements m
       ) x
@@ -987,7 +1001,7 @@ export class InventoryRepository {
               x.reason, x.notes,
               CASE WHEN l.id IS NOT NULL THEN json_build_object('id', l.id, 'name', l.name) END AS location,
               CASE WHEN g.id IS NOT NULL THEN json_build_object('id', g.id, 'name', g.name) END AS "group",
-              x.pen_consumption_id AS "penConsumptionId", x.supplier, x.document_number AS "documentNumber", x.currency,
+              x.pen_consumption_id AS "penConsumptionId", x.production_id AS "productionId", x.supplier, x.document_number AS "documentNumber", x.currency,
               x.unit_price::float8 AS "unitPrice", x.exchange_rate::float8 AS "exchangeRate",
               x.purchase_quantity::float8 AS "purchaseQuantity", x.purchase_unit AS "purchaseUnit",
               x.kg_per_unit::float8 AS "kgPerUnit", x.total_price::float8 AS "totalPrice",
@@ -1015,7 +1029,9 @@ export class InventoryRepository {
               x.group_id AS "groupId", g.name AS "groupName",
               SUM(x.quantity)::float8 AS quantity, SUM(x.cost)::float8 AS cost
          FROM (
-           SELECT b.item_id, to_char(b.received_on, 'YYYY-MM') AS month, 'PURCHASE' AS type,
+           SELECT b.item_id, to_char(b.received_on, 'YYYY-MM') AS month,
+                  CASE WHEN EXISTS (SELECT 1 FROM inventory_productions pr WHERE pr.output_batch_id = b.id)
+                       THEN 'PRODUCED' ELSE 'PURCHASE' END AS type,
                   NULL::uuid AS location_id, NULL::uuid AS group_id,
                   b.quantity, b.total_cost AS cost
              FROM inventory_batches b

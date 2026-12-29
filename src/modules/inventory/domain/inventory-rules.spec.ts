@@ -21,6 +21,10 @@ import {
   unitAmount,
   valueOf,
   assertPenLines,
+  assertProductionLines,
+  productionCost,
+  scaleQuantity,
+  shrinkage,
   costPerAnimal,
   quantityPerAnimal,
 } from './inventory-rules';
@@ -392,5 +396,52 @@ describe('consumo por corral', () => {
     expect(quantityPerAnimal(10, 3)).toBe(3.333);
     expect(costPerAnimal(250, 40)).toBe(6.25);
     expect(costPerAnimal(100, 3)).toBe(33.33);
+  });
+});
+
+describe('elaboración', () => {
+  it('insumos: al menos uno, sin repetir, sin el producto elaborado', () => {
+    expect(() => assertProductionLines('out', ['a', 'b'])).not.toThrow();
+    expect(() => assertProductionLines('out', [])).toThrow(
+      'al menos un insumo',
+    );
+    expect(() => assertProductionLines('out', ['a', 'out'])).toThrow(
+      'sí mismo',
+    );
+    expect(() => assertProductionLines('out', ['a', 'a'])).toThrow('repetido');
+  });
+
+  it('escala la fórmula a lo que se quiere elaborar', () => {
+    expect(scaleQuantity(60, 100, 250)).toBe(150);
+    expect(scaleQuantity(0.5, 100, 30)).toBe(0.15);
+    expect(scaleQuantity(1, 3, 1)).toBe(0.333);
+  });
+
+  it('costo de lo elaborado y costo por unidad', () => {
+    expect(productionCost(530, 100)).toEqual({ totalCost: 530, unitCost: 5.3 });
+    expect(productionCost(100, 3).unitCost).toBe(33.33333333);
+  });
+
+  it('merma solo si todo está en la misma unidad', () => {
+    expect(
+      shrinkage(
+        98,
+        [
+          { quantity: 60, unit: InventoryUnit.KG },
+          { quantity: 40, unit: InventoryUnit.KG },
+        ],
+        InventoryUnit.KG,
+      ),
+    ).toEqual({ inputQuantity: 100, percent: 2 });
+    expect(
+      shrinkage(
+        98,
+        [
+          { quantity: 60, unit: InventoryUnit.KG },
+          { quantity: 200, unit: InventoryUnit.ML },
+        ],
+        InventoryUnit.KG,
+      ),
+    ).toBeNull();
   });
 });

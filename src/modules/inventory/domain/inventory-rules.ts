@@ -10,6 +10,7 @@ import {
   PurchaseUnit,
   REVIEW_INTERVAL_MAX,
   REVIEW_SOON_DAYS,
+  USES,
   VetSupplyType,
   WHOLE_UNITS,
 } from './inventory.enums';
@@ -326,6 +327,9 @@ export function assertMovementAllowed(
       `${noun} no se consumen: registre una baja si se rompió, se perdió o se desechó`,
     );
   }
+  if (type === MovementType.PRODUCTION) {
+    throw new DomainError(`${noun} no se usan como insumo de una elaboración`);
+  }
   if (type === MovementType.EXPIRED) {
     throw new DomainError(`${noun} no vencen: registre una baja`);
   }
@@ -398,7 +402,7 @@ export function allocateFefo(
       (b) =>
         b.remaining > 0 &&
         b.receivedOn <= date &&
-        (type !== MovementType.CONSUMPTION || !isExpiredOn(b.expiresOn, date)),
+        (!USES.has(type) || !isExpiredOn(b.expiresOn, date)),
     )
     .sort(
       (a, b) =>
@@ -411,7 +415,7 @@ export function allocateFefo(
   const available = usable.reduce((sum, b) => sum + toMilli(b.remaining), 0);
   if (available < pending) {
     const expired =
-      type === MovementType.CONSUMPTION &&
+      USES.has(type) &&
       batches.some((b) => b.remaining > 0 && isExpiredOn(b.expiresOn, date));
     throw new DomainError(
       `Stock insuficiente al ${formatDate(date)}: hay ${formatQuantity(fromMilli(available), unit)} disponibles${
@@ -450,7 +454,7 @@ export function assertBatchMovement(
         : 'El lote no tiene vencimiento: registre una baja',
     );
   }
-  if (type === MovementType.CONSUMPTION && isExpiredOn(batch.expiresOn, date)) {
+  if (USES.has(type) && isExpiredOn(batch.expiresOn, date)) {
     throw new DomainError(
       `El lote venció el ${formatDate(batch.expiresOn!)}: no se puede usar, regístrelo como vencido`,
     );
@@ -466,6 +470,71 @@ export function assertBatchMovement(
 }
 
 /** Valor en Bs de un saldo o una salida. */
+// ── Elaboración (balanceado) ──────────────────────────────────────────────
+
+/** Productos por fórmula o por elaboración. */
+export const PRODUCTION_MAX_LINES = 30;
+
+/**
+ * Fórmula o elaboración: lo elaborado se consume (no es herramienta ni equipo)
+ * y no es insumo de sí mismo; cada insumo va una sola vez.
+ */
+export function assertProductionLines(
+  outputItemId: string,
+  itemIds: string[],
+): void {
+  if (itemIds.length === 0) {
+    throw new DomainError('Agregue al menos un insumo');
+  }
+  if (itemIds.length > PRODUCTION_MAX_LINES) {
+    throw new DomainError(`Hasta ${PRODUCTION_MAX_LINES} insumos`);
+  }
+  if (itemIds.includes(outputItemId)) {
+    throw new DomainError(
+      'El producto elaborado no puede ser insumo de sí mismo',
+    );
+  }
+  if (new Set(itemIds).size !== itemIds.length) {
+    throw new DomainError(
+      'Hay un insumo repetido: junte sus cantidades en una sola línea',
+    );
+  }
+}
+
+/** Cantidad de un insumo para elaborar `target` con una fórmula de base `base` (3 decimales). */
+export const scaleQuantity = (quantity: number, base: number, target: number) =>
+  fromMilli(Math.round((toMilli(quantity) * toMilli(target)) / toMilli(base)));
+
+/** Costo de lo elaborado: lo que costaron sus insumos, repartido en lo obtenido. */
+export function productionCost(inputCost: number, produced: number) {
+  return {
+    totalCost: roundMoney(inputCost),
+    // Con 8 decimales, como el costo unitario de una compra.
+    unitCost: Math.round((inputCost / produced) * 1e8) / 1e8,
+  };
+}
+
+/**
+ * Merma: cuánto menos se obtuvo que la suma de insumos (en %), si todos se
+ * miden en la misma unidad que lo elaborado; si no, null.
+ */
+export function shrinkage(
+  produced: number,
+  inputs: { quantity: number; unit: InventoryUnit }[],
+  outputUnit: InventoryUnit,
+): { inputQuantity: number; percent: number } | null {
+  if (inputs.length === 0 || inputs.some((i) => i.unit !== outputUnit))
+    return null;
+  const inputQuantity = fromMilli(
+    inputs.reduce((s, i) => s + toMilli(i.quantity), 0),
+  );
+  return {
+    inputQuantity,
+    percent:
+      Math.round(((inputQuantity - produced) / inputQuantity) * 10000) / 100,
+  };
+}
+
 /** Consumo por corral: cada producto va en una sola línea. */
 export function assertPenLines(itemIds: string[]): void {
   if (new Set(itemIds).size !== itemIds.length) {

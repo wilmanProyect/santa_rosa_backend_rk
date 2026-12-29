@@ -193,6 +193,7 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `inventory:purchase` | Inventario | Registrar, corregir y eliminar compras (exige además `inventory:read-costs`) |
 | `inventory:move` | Inventario | Registrar y anular consumos de alimentos y medicamentos |
 | `inventory:adjust` | Inventario | Registrar y anular ajustes de conteo y bajas (pérdida, rotura, vencimiento), con motivo; cambiar el estado y el responsable de herramientas y equipos |
+| `inventory:produce` | Inventario | Registrar y anular elaboraciones (balanceado y otras mezclas): descuenta los insumos del stock y da de alta lo obtenido |
 | `indicators:read` | Indicadores | Ver el tablero de indicadores: rebaño, evolución del inventario, crecimiento y mortalidad (los costos sanitarios exigen además `health:read`) |
 | `notifications:settings` | Sistema | Configurar los controles (meses entre controles de peso y sanitarios, edad de destete) y la revisión diaria de avisos |
 
@@ -305,6 +306,16 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `POST` | [`/inventory/pen-consumptions`](#consumo-por-corral) | `inventory:read` + `inventory:move` |
 | `PATCH` | [`/inventory/pen-consumptions/:id`](#consumo-por-corral) | `inventory:read` + `inventory:move` |
 | `DELETE` | [`/inventory/pen-consumptions/:id`](#consumo-por-corral) | `inventory:read` + `inventory:move` |
+| `GET` | [`/inventory/recipes`](#elaboración-balanceado) | `inventory:read` |
+| `GET` | [`/inventory/recipes/:id`](#elaboración-balanceado) | `inventory:read` |
+| `POST` | [`/inventory/recipes`](#elaboración-balanceado) | `inventory:read` + `inventory:manage` |
+| `PATCH` | [`/inventory/recipes/:id`](#elaboración-balanceado) | `inventory:read` + `inventory:manage` |
+| `DELETE` | [`/inventory/recipes/:id`](#elaboración-balanceado) | `inventory:read` + `inventory:manage` |
+| `GET` | [`/inventory/productions`](#elaboración-balanceado) | `inventory:read` |
+| `GET` | [`/inventory/productions/:id`](#elaboración-balanceado) | `inventory:read` |
+| `POST` | [`/inventory/productions`](#elaboración-balanceado) | `inventory:read` + `inventory:produce` |
+| `PATCH` | [`/inventory/productions/:id`](#elaboración-balanceado) | `inventory:read` + `inventory:produce` |
+| `DELETE` | [`/inventory/productions/:id`](#elaboración-balanceado) | `inventory:read` + `inventory:produce` |
 | `GET` | [`/inventory/costs`](#endpoints) | `inventory:read` + `inventory:read-costs` |
 | `GET` | [`/animals/:animalId/activity`](#get-animalsanimalidactivity) | `audit:read` |
 | `POST` | [`/users`](#post-users) | `users:create` |
@@ -3161,6 +3172,58 @@ Varios productos dados a **un corral** en una fecha (la ración, sales, un despa
 - `PATCH /inventory/pen-consumptions/:id` `{ animalCount?, notes? }` — corrige los animales (cambia el costo por animal) o las observaciones. Los productos no se editan.
 - `DELETE /inventory/pen-consumptions/:id` — anula el registro (`204`): sus consumos se borran y el stock vuelve a sus compras. Un consumo del registro **no** se anula suelto con `DELETE /inventory/movements/:id` (`400`).
 - Sin `inventory:read-costs` no se envían `totalCost`, `costPerAnimal`, `cost` ni `unitCost`. Queda en la auditoría (`inventory_pen_consumptions`).
+
+#### Elaboración (balanceado)
+
+La cabaña mezcla insumos del stock (maíz, soya, núcleo vitamínico…) para hacer **balanceado** u otro producto. Sirve para cualquier mezcla: el producto elaborado es un artículo más del inventario (consumible: alimento, medicamento o insumo veterinario consumible), creado antes en Existencias.
+
+- Cada insumo sale como `PRODUCTION` ("Salida a elaboración"), primero lo que vence antes y sin lotes vencidos, al costo de su compra.
+- Lo obtenido entra como un **lote nuevo** del producto elaborado. Su costo es lo que costaron los insumos: `inputCost = Σ cantidad × costo del lote de cada insumo`, y `unitCost = inputCost / producedQuantity`. **No incluye mano de obra** ni otros gastos.
+- Ese lote se consume, se da de baja o se usa por corral como cualquier compra, a su costo. En el historial aparece como `PRODUCED` ("Elaboración").
+
+**Fórmulas** (`inventory_recipes`): cuánto de cada insumo lleva para una `baseQuantity` del producto (p. ej. 100 kg). Al elaborar, el front las escala a lo que se quiere producir y deja ajustar las cantidades.
+
+- `GET /inventory/recipes?outputItemId=&status=ACTIVE|INACTIVE|ALL` (por defecto `ACTIVE`) → lista sin paginar, por nombre.
+- `GET /inventory/recipes/:id`. Cada fórmula trae:
+  - `{ id, name, output: { id, name, category, unit }, baseQuantity, notes, isActive, productions, lastProduction, createdAt, createdBy, updatedAt }`;
+  - `lines: [{ itemId, name, category, unit, isActive, quantity, stock, averageCost, estimatedCost }]`;
+  - `estimatedCost` y `estimatedUnitCost`: con el **costo promedio actual** del stock de cada insumo. `null` si a algún insumo no le queda stock con costo.
+  - `inputQuantity`: suma de los insumos, si todos van en la unidad del producto; si no, `null`.
+- `POST /inventory/recipes` `{ outputItemId, name, baseQuantity, notes?, lines: [{ itemId, quantity }] }` (`201`). `PATCH /inventory/recipes/:id` acepta los mismos campos más `isActive`; si viene `lines`, **reemplaza** los insumos.
+  - `name` único (`400` "Ya existe una fórmula «…»").
+  - El producto, consumible y activo (`400` "solo se elaboran productos que se consumen").
+  - Los insumos: de 1 a 30, consumibles (`400` "Pala: Las herramientas no se usan como insumo de una elaboración"), uno por línea, y nunca el producto mismo (`400` "no puede ser insumo de sí mismo").
+  - `baseQuantity` en la unidad del producto; cada `quantity`, en la unidad de su insumo.
+- `DELETE /inventory/recipes/:id` (`204`) solo si **nunca se usó**; si se usó, `400`: se desactiva con `PATCH { isActive: false }`.
+
+**Elaboraciones** (`inventory_productions`):
+
+- `POST /inventory/productions` (`201`, devuelve el detalle). Cuerpo: `{ recipeId?, outputItemId, date, plannedQuantity?, producedQuantity, expiresOn?, batchNumber?, notes?, lines: [{ itemId, quantity }] }`.
+  - `lines`: lo que **realmente** se usó.
+  - `producedQuantity`: lo que se obtuvo (se pesa al terminar), en la unidad del producto.
+  - `plannedQuantity`: lo que se quiso elaborar (referencia).
+  - `recipeId` opcional: debe ser una fórmula activa del mismo producto. Sin fórmula se eligen los insumos a mano.
+  - Todo o nada: si a un insumo le falta stock, `400` con su nombre adelante y no se descuenta nada.
+  - Fecha no futura. `expiresOn` opcional (obligatorio si el producto es un medicamento), posterior a la fecha.
+- `GET /inventory/productions` — [paginado](#paginación), del más reciente al más antiguo.
+  - Filtros: `outputItemId`, `recipeId`, `inputItemId` (las que usaron ese insumo), `from`, `to`.
+  - Trae `totals: { productions, producedQuantity, inputCost }` del filtro completo.
+  - Cada una: `{ id, date, recipe: { id, name } | null, output, batch: { id, batchNumber, expiresOn, remaining, movements }, plannedQuantity, producedQuantity, inputCost, unitCost, inputs, inputNames, notes, createdAt, createdBy }`.
+- `GET /inventory/productions/:id` agrega:
+  - `lines: [{ itemId, name, category, unit, quantity, cost, batches: [{ batchId, batchNumber, expiresOn, quantity, unitCost }] }]`;
+  - `shrinkage: { inputQuantity, percent } | null`: la **merma**, es decir cuánto menos se obtuvo que la suma de insumos. Es `null` si algún insumo va en otra unidad.
+- `PATCH /inventory/productions/:id` `{ notes }`: solo las observaciones. Si un insumo o lo obtenido están mal, se anula y se registra de nuevo.
+- `DELETE /inventory/productions/:id` anula la elaboración (`204`): los insumos vuelven a sus compras y se borra el lote elaborado.
+  - `400` si ya hay movimientos con lo elaborado (consumos, bajas): primero hay que anularlos.
+  - Una salida `PRODUCTION` no se anula suelta con `DELETE /inventory/movements/:id` (`400`), ni se registra a mano con `POST /inventory/items/:id/movements` (`400`).
+  - El lote elaborado no se corrige ni se borra con `PATCH`/`DELETE /inventory/batches/:id` (`400`). Trae `productionId` en `batchList` y no cuenta como "última compra" (`lastPurchase`).
+- En `GET /inventory/movements` las salidas y el lote elaborado traen `productionId`; `type=PRODUCED` filtra lo elaborado y `type=PRODUCTION` las salidas.
+- En `GET /inventory/costs` lo elaborado **no** cuenta como compra:
+  - van aparte `produced` (lo elaborado, a su costo) y `usedInProduction` (insumos que salieron a elaboraciones), en `totals`, `byCategory` y `byMonth`;
+  - en `byItem` van además `producedQuantity` y `usedInProductionQuantity`;
+  - el consumo real se cuenta cuando se consume lo elaborado.
+- Sin `inventory:read-costs` no se envían `inputCost`, `unitCost`, `cost`, `averageCost`, `estimatedCost` ni `estimatedUnitCost`.
+- Queda en la auditoría (`inventory_recipes`, `inventory_recipe_lines`, `inventory_productions`).
 **Unidades** (`unit`): `KG`, `G`, `L`, `ML`, `M` (metros), `UNIT` (unidades), `DOSE` (dosis), `TABLET` (comprimidos), `BAG` (bolsas), `BALE` (fardos). En `UNIT`, `DOSE`, `TABLET`, `BAG` y `BALE` la cantidad debe ser **entera**; en las demás, hasta 3 decimales.
 
 **Los alimentos se llevan siempre en kg** (`400` si se crea o cambia un alimento a otra unidad). Un alimento que ya tenía compras en otra unidad antes de este cambio la conserva.
@@ -3189,7 +3252,7 @@ Los demás artículos se compran en su propia unidad (`400` con otra medida). Si
 | `LOSS` | Baja: pérdida, rotura, robo, desgaste. | `inventory:adjust` | Opcional |
 | `EXPIRED` | Baja por vencimiento. Solo un lote ya vencido. | `inventory:adjust` | **Obligatorio** |
 
-En el historial aparece además `PURCHASE` (las compras). `reason` es obligatorio salvo en `CONSUMPTION`.
+En el historial aparecen además `PURCHASE` (las compras), `PRODUCTION` (salida de un insumo a una elaboración) y `PRODUCED` (lo elaborado que entró). Estos dos se registran solo desde [Elaboración](#elaboración-balanceado). `reason` es obligatorio salvo en `CONSUMPTION` y `PRODUCTION`.
 
 **Salidas sin lote: primero lo que vence antes (FEFO).** Si no se indica `batchId`, la API reparte la cantidad entre los lotes con saldo: primero el que vence antes, los que no vencen al final y, a igual vencimiento, el más antiguo. Solo toma lotes comprados hasta la fecha del movimiento y, en un consumo, **no toma lotes vencidos** (lo vencido se da de baja, no se usa). Una salida repartida entre varios lotes crea un movimiento por lote con el mismo `operationId`.
 
@@ -3342,6 +3405,9 @@ Basta `inventory:manage`: el formulario del inventario escribe el catálogo sin 
 | `GET /inventory/costs` | `inventory:read` + `inventory:read-costs` | Reporte de costos del período (`from` y `to` obligatorios, `category` opcional). |
 | `GET /inventory/pen-consumptions` · `GET /inventory/pen-consumptions/:id` · `GET /inventory/pen-consumptions/headcount` | `inventory:read` | Consumos por corral, su detalle y los animales del corral en una fecha. Ver [Consumo por corral](#consumo-por-corral). |
 | `POST` · `PATCH` · `DELETE /inventory/pen-consumptions[/:id]` | `inventory:move` | Registrar varios productos en un corral, corregir los animales, anular. |
+| `GET /inventory/recipes[/:id]` · `GET /inventory/productions[/:id]` | `inventory:read` | Fórmulas y elaboraciones. Ver [Elaboración](#elaboración-balanceado). |
+| `POST` · `PATCH` · `DELETE /inventory/recipes[/:id]` | `inventory:manage` | Crear, editar, desactivar y borrar (sin uso) fórmulas. |
+| `POST` · `PATCH` · `DELETE /inventory/productions[/:id]` | `inventory:produce` | Elaborar (descuenta insumos y da de alta lo obtenido), corregir observaciones, anular. |
 
 Las compras, los movimientos y los cambios de compras y artículos devuelven el **artículo actualizado** (con `batchList`). El eliminar artículo responde `204`.
 
@@ -3369,7 +3435,7 @@ Las compras, los movimientos y los cambios de compras y artículos devuelven el 
 }
 ```
 
-**Reporte de costos** (`GET /inventory/costs?from=2026-12-01&to=2026-12-31`). Todo en Bs. `purchases`: compras del período. `consumption`: costo de lo consumido. `losses`: ajustes en contra, bajas y vencidos. `adjustmentsIn`: ajustes a favor.
+**Reporte de costos** (`GET /inventory/costs?from=2026-12-01&to=2026-12-31`). Todo en Bs. `purchases`: compras del período. `consumption`: costo de lo consumido. `losses`: ajustes en contra, bajas y vencidos. `adjustmentsIn`: ajustes a favor. `produced`: lo elaborado en la cabaña, a su costo. `usedInProduction`: insumos que salieron a elaboraciones. Estos dos no suman a compras ni a consumo.
 
 ```json
 {

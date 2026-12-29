@@ -31,6 +31,7 @@ import {
   INCOMING,
   InventoryCategory,
   MovementType,
+  PRODUCED,
   PURCHASE,
   REVIEW_INTERVAL_DEFAULT,
   REVIEW_SOON_DAYS,
@@ -107,7 +108,21 @@ const COST_FIELDS = new Set([
   'adjustmentsIn',
   'currency',
   'costPerAnimal',
+  'produced',
+  'usedInProduction',
+  'inputCost',
+  'estimatedCost',
+  'estimatedUnitCost',
 ]);
+
+/** Lo elaborado no se corrige ni se borra como una compra: se anula la elaboración. */
+function assertNotProduced(batch: BatchRow): void {
+  if (batch.productionId) {
+    throw new DomainError(
+      'Este lote salió de una elaboración: para corregirlo, anule la elaboración y regístrela de nuevo',
+    );
+  }
+}
 
 export function hideCosts<T>(data: T): T {
   if (Array.isArray(data)) return data.map(hideCosts) as T;
@@ -175,8 +190,14 @@ export interface CostTotals {
   consumption: number;
   losses: number;
   adjustmentsIn: number;
+  /** Valor de lo elaborado (balanceado): no es compra, sale de los insumos. */
+  produced: number;
+  /** Insumos que salieron a elaboraciones: no es consumo, pasa a lo elaborado. */
+  usedInProduction: number;
 }
 const emptyTotals = (): CostTotals => ({
+  produced: 0,
+  usedInProduction: 0,
   purchases: 0,
   consumption: 0,
   losses: 0,
@@ -186,6 +207,8 @@ const emptyTotals = (): CostTotals => ({
 /** Suma una fila del reporte a sus totales. */
 function addCost(t: CostTotals, row: CostRow): void {
   if (row.type === PURCHASE) t.purchases += row.cost;
+  else if (row.type === PRODUCED) t.produced += row.cost;
+  else if (row.type === MovementType.PRODUCTION) t.usedInProduction += row.cost;
   else if (row.type === MovementType.CONSUMPTION) t.consumption += row.cost;
   else if (row.type === MovementType.ADJUSTMENT_IN) t.adjustmentsIn += row.cost;
   else t.losses += row.cost;
@@ -195,6 +218,8 @@ const rounded = (t: CostTotals): CostTotals => ({
   consumption: roundMoney(t.consumption),
   losses: roundMoney(t.losses),
   adjustmentsIn: roundMoney(t.adjustmentsIn),
+  produced: roundMoney(t.produced),
+  usedInProduction: roundMoney(t.usedInProduction),
 });
 
 /**
@@ -535,6 +560,7 @@ export class InventoryService {
 
   async updateBatch(actor: AuthenticatedUser, id: string, dto: UpdateBatchDto) {
     const existing = await this.requireBatch(id);
+    assertNotProduced(existing);
     const current = await this.requireItem(existing.itemId);
     const data = await this.batchData(current, dto, existing);
     if (data.proofId && data.proofId !== existing.proofId) {
@@ -587,6 +613,7 @@ export class InventoryService {
 
   async removeBatch(actor: AuthenticatedUser, id: string) {
     const batch = await this.requireBatch(id);
+    assertNotProduced(batch);
     let oldFile: string | null = null;
     await this.repository.transaction(async (tx) => {
       await this.repository.lockItem(tx, batch.itemId);
@@ -902,6 +929,11 @@ export class InventoryService {
     itemId: string,
     dto: CreateMovementDto,
   ) {
+    if (dto.type === MovementType.PRODUCTION) {
+      throw new DomainError(
+        'La salida a elaboración se registra desde «Elaboración»',
+      );
+    }
     this.assertCanMove(actor, dto.type);
     const current = await this.requireItem(itemId);
     const { type, quantity, date } = dto;
@@ -981,6 +1013,11 @@ export class InventoryService {
         throw new NotFoundException('Movimiento no encontrado');
       const { itemId } = rows[0];
       this.assertCanMove(actor, rows[0].type);
+      if (rows[0].productionId) {
+        throw new DomainError(
+          'Este movimiento es parte de una elaboración: anule la elaboración',
+        );
+      }
       if (rows[0].penConsumptionId) {
         throw new DomainError(
           'Este consumo es parte de un consumo por corral: anúlelo o corríjalo desde allí',
@@ -1012,7 +1049,10 @@ export class InventoryService {
       ...page,
       items: page.items.map((m) => ({
         ...m,
-        direction: m.type === PURCHASE || INCOMING.has(m.type) ? 'IN' : 'OUT',
+        direction:
+          m.type === PURCHASE || m.type === PRODUCED || INCOMING.has(m.type)
+            ? 'IN'
+            : 'OUT',
         // Una compra vale su total exacto; una salida, lo que costó su lote.
         totalCost: m.totalCost ?? valueOf(m.quantity, m.unitCost),
       })),
@@ -1098,6 +1138,8 @@ export class InventoryService {
         purchasedQuantity: number;
         consumedQuantity: number;
         lostQuantity: number;
+        producedQuantity: number;
+        usedInProductionQuantity: number;
       }
     >();
     const byLocation = new Map<
@@ -1127,12 +1169,17 @@ export class InventoryService {
           purchasedQuantity: 0,
           consumedQuantity: 0,
           lostQuantity: 0,
+          producedQuantity: 0,
+          usedInProductionQuantity: 0,
           ...emptyTotals(),
         };
         byItem.set(row.itemId, entry);
       }
       addCost(entry, row);
       if (row.type === PURCHASE) entry.purchasedQuantity += row.quantity;
+      else if (row.type === PRODUCED) entry.producedQuantity += row.quantity;
+      else if (row.type === MovementType.PRODUCTION)
+        entry.usedInProductionQuantity += row.quantity;
       else if (row.type === MovementType.CONSUMPTION)
         entry.consumedQuantity += row.quantity;
       else if (row.type !== MovementType.ADJUSTMENT_IN)
@@ -1181,6 +1228,8 @@ export class InventoryService {
           purchasedQuantity: round3(e.purchasedQuantity),
           consumedQuantity: round3(e.consumedQuantity),
           lostQuantity: round3(e.lostQuantity),
+          producedQuantity: round3(e.producedQuantity),
+          usedInProductionQuantity: round3(e.usedInProductionQuantity),
         }))
         .sort(
           (a, b) =>

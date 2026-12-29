@@ -82,6 +82,7 @@ export const PERMISSIONS = {
   INVENTORY_PURCHASE: 'inventory:purchase',
   INVENTORY_MOVE: 'inventory:move',
   INVENTORY_ADJUST: 'inventory:adjust',
+  INVENTORY_PRODUCE: 'inventory:produce',
 
   BACKUPS_CREATE: 'backups:create',
   BACKUPS_RESTORE: 'backups:restore',
@@ -448,6 +449,12 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     module: 'Inventario',
     description:
       'Registrar y anular ajustes de conteo y bajas (pérdida, rotura, vencimiento), con motivo; cambiar el estado y el responsable de herramientas y equipos, registrar sus revisiones y subir fotos',
+  },
+  {
+    code: PERMISSIONS.INVENTORY_PRODUCE,
+    module: 'Inventario',
+    description:
+      'Registrar y anular elaboraciones (balanceado y otras mezclas): descuenta los insumos del stock y da de alta lo obtenido',
   },
 
   {

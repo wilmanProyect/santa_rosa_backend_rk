@@ -21,7 +21,7 @@ Las reglas generales (cliente HTTP, permisos, etiquetas, formato de nulos, monto
 | 1 | Indicadores, edad, crecimiento y causa de muerte | Hecho | Casi completo: falta el **pico de crecimiento** |
 | 2 | Lotes y ubicaciones (corrales) | Hecho | **Listo para hacer** |
 | 3 | Comercialización de reproductores | Hecho | Hecho; **3.2** (vendedores con usuario, crédito, comprobantes y devoluciones) implementada, falta probarla en el navegador |
-| 4 | Inventario (alimentos, medicamentos veterinarios, insumos veterinarios, herramientas y equipos) con costo | Hecho (núcleo); compras por monto total, en quintales/toneladas/bolsas/fardos (alimentos en kg) y con comprobante; sanidad separada en medicamentos (con tipo, categoría y datos del catálogo) e insumos veterinarios (con tipo); herramientas y equipos con uso, estado, responsable y n.º de serie por ingreso; fotos (obligatorias en herramientas y equipos) y revisión periódica del estado con aviso; consumo de varios productos por corral con costo por animal | Hecho, incluido lo de compras, sanidad y herramientas y equipos; falta el enlace con el registro sanitario |
+| 4 | Inventario (alimentos, medicamentos veterinarios, insumos veterinarios, herramientas y equipos) con costo | Hecho (núcleo); compras por monto total, en quintales/toneladas/bolsas/fardos (alimentos en kg) y con comprobante; sanidad separada en medicamentos (con tipo, categoría y datos del catálogo) e insumos veterinarios (con tipo); herramientas y equipos con uso, estado, responsable y n.º de serie por ingreso; fotos (obligatorias en herramientas y equipos) y revisión periódica del estado con aviso; consumo de varios productos por corral con costo por animal; elaboración de balanceado y otras mezclas con fórmulas, merma y costo por unidad | Hecho, incluido lo de compras, sanidad y herramientas y equipos; falta el enlace con el registro sanitario |
 | 5 | Mejora genética y plan sanitario | Pendiente | Esperando backend |
 
 ---
@@ -274,11 +274,13 @@ Botón **"Estado de cuenta"** en la ficha de la venta (`GET /sales/:id/statement
 
 ## Fase 4: Inventario — Núcleo hecho
 
-El inventario se amplió a **alimentos, medicamentos, herramientas y equipos**, con su costo. Ya están la API ([API.md › Inventario](API.md#inventario)) y las pantallas ([FRONTEND.md › 24](FRONTEND.md#24-módulo-inventario)): artículos, compras por lote con costo (también en USD), consumos FEFO, ajustes y bajas con motivo, avisos de mínimo y vencimiento, y reporte de costos. Los permisos definitivos son `inventory:read`, `inventory:read-costs`, `inventory:manage`, `inventory:purchase`, `inventory:move` e `inventory:adjust`.
+El inventario se amplió a **alimentos, medicamentos, herramientas y equipos**, con su costo. Ya están la API ([API.md › Inventario](API.md#inventario)) y las pantallas ([FRONTEND.md › 24](FRONTEND.md#24-módulo-inventario)): artículos, compras por lote con costo (también en USD), consumos FEFO, ajustes y bajas con motivo, avisos de mínimo y vencimiento, y reporte de costos. Los permisos definitivos son `inventory:read`, `inventory:read-costs`, `inventory:manage`, `inventory:purchase`, `inventory:move`, `inventory:adjust` e `inventory:produce`.
 
 **Fotos y revisiones (hecho):** hasta 10 fotos por artículo con una principal, obligatorias en herramientas, equipos e insumos veterinarios no consumibles antes del primer ingreso; revisión periódica de esos durables (cada N meses, por defecto 6) que registra estado, responsable, observaciones y foto, y avisa las vencidas y próximas. Ver [API.md › Fotos del artículo](API.md#fotos-del-artículo) y [Revisión periódica](API.md#revisión-periódica).
 
 **Consumo por corral (hecho):** un registro con corral, fecha, animales (contados por el sistema o corregidos) y varios productos consumibles; cada producto sale del stock por FEFO y el registro da el costo total y por animal. Pestaña **Por corral** del inventario. Ver [API.md › Consumo por corral](API.md#consumo-por-corral). **Siguiente:** mostrarlo en el tablero (costo por animal por corral y período).
+
+**Elaboración (hecho):** fórmulas guardadas (p. ej. balanceado: cuánto de cada insumo para 100 kg) y elaboraciones. Al elaborar, los insumos salen del stock por FEFO (`PRODUCTION`) y lo obtenido (pesado, con su merma) entra como un lote nuevo del producto (`PRODUCED`), al costo de sus insumos, sin mano de obra. Sirve para cualquier mezcla. Lo elaborado se consume, también por corral, a ese costo. Pestaña **Elaboración** del inventario, permiso nuevo `inventory:produce`. Ver [API.md › Elaboración](API.md#elaboración-balanceado). **Pendiente, si la cabaña lo pide:** sumar mano de obra u otros gastos al costo de lo elaborado.
 
 **Pendiente** (lo que sigue de la propuesta original):
 

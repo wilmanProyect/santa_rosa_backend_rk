@@ -32,6 +32,7 @@ import {
   InventoryCategory,
   InventoryUnit,
   MovementType,
+  PRODUCED,
   PURCHASE,
   PURCHASE_UNITS,
   type PurchaseUnit,
@@ -460,8 +461,10 @@ export class ListMovementsQueryDto extends PaginationQueryDto {
   @IsOptional()
   category?: InventoryCategory;
 
-  @ApiPropertyOptional({ enum: [PURCHASE, ...Object.values(MovementType)] })
-  @IsIn([PURCHASE, ...Object.values(MovementType)])
+  @ApiPropertyOptional({
+    enum: [PURCHASE, PRODUCED, ...Object.values(MovementType)],
+  })
+  @IsIn([PURCHASE, PRODUCED, ...Object.values(MovementType)])
   @IsOptional()
   type?: string;
 

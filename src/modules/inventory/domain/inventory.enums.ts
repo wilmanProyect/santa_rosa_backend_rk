@@ -129,10 +129,23 @@ export enum MovementType {
   LOSS = 'LOSS',
   /** Baja por vencimiento. Solo lotes con vencimiento y ya vencidos. */
   EXPIRED = 'EXPIRED',
+  /**
+   * Insumo que sale a una elaboración (balanceado). Solo se registra desde la
+   * elaboración, que lo liga con `production_id`.
+   */
+  PRODUCTION = 'PRODUCTION',
 }
 
 /** Tipo que muestra el historial: las compras más los movimientos. */
 export const PURCHASE = 'PURCHASE';
+/** En el historial y en costos: lo que entró por una elaboración (su lote). */
+export const PRODUCED = 'PRODUCED';
+
+/** Salidas que se usan (no son pérdidas): no toman lotes vencidos. */
+export const USES: ReadonlySet<MovementType> = new Set([
+  MovementType.CONSUMPTION,
+  MovementType.PRODUCTION,
+]);
 
 /** Movimientos que suman al lote; el resto restan. */
 export const INCOMING: ReadonlySet<MovementType> = new Set([

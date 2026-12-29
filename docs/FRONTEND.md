@@ -3401,9 +3401,10 @@ export interface InventoryBatch {
 | --- | --- | --- |
 | **Inventario** | `GET /inventory/summary`, `GET /inventory/items` | Tarjetas por rubro (artículos, valor del stock, avisos). Avisos: bajo el mínimo, por vencer, vencidos con saldo. Tabla: nombre, rubro, stock con su unidad, mínimo, valor, próximo vencimiento, etiquetas "Bajo mínimo", "Por vencer", "Vencido". Filtros: rubro (pestañas: Todos, Alimentos, Medicamentos veterinarios, Insumos veterinarios, Herramientas, Equipos), texto (también busca el principio activo), estado, aviso; en medicamentos, la categoría (`productCategory`); en insumos veterinarios, el tipo (`supplyType`); en herramientas, equipos e insumos veterinarios, el estado de las unidades (`condition`). En medicamentos muestre categoría, tipo y principio activo bajo el nombre; en herramientas y equipos, el uso, las unidades por estado y los responsables. Botón "Nuevo artículo". |
 | **Ficha del artículo** | `GET /inventory/items/:id` | Datos, stock, valor y costo promedio; en medicamentos, la ficha del medicamento (tipo, categoría, principio activo y concentración, laboratorio, presentación, vía y dosis, retiro de carne y leche, especies, receta, refrigeración); en insumos veterinarios, su tipo; en herramientas y equipos, marca y modelo, uso, unidades por estado y responsables, y la tabla se llama **Ingresos** (fecha de ingreso, n.º de serie, saldo, costo, estado con su responsable y el botón "Estado y responsable"); tabla de compras con saldo, vencimiento y estado; historial (`GET /inventory/movements?itemId=`). Botones: Registrar compra, Registrar consumo, Ajuste o baja, Editar, Desactivar. |
-| **Movimientos** | `GET /inventory/movements` | Historial general con filtros de rubro, tipo y período. Anular (con confirmación: si se repartió entre lotes se anula todo). Los consumos con `penConsumptionId` dicen "Consumo por corral: …" y no se anulan sueltos. |
+| **Movimientos** | `GET /inventory/movements` | Historial general con filtros de rubro, tipo y período. Anular (con confirmación: si se repartió entre lotes se anula todo). Los consumos con `penConsumptionId` dicen "Consumo por corral: …" y no se anulan sueltos. Lo mismo las filas con `productionId`: "Salida a elaboración" (`PRODUCTION`) y "Elaboración" (`PRODUCED`, con el detalle "Elaboración propia"). |
 | **Por corral** | `GET /inventory/pen-consumptions` | Pestaña del inventario. Filtros: corral y período. Tarjetas con `totals` (registros, costo total y, con un corral elegido, el costo acumulado por animal). Tabla: fecha y corral, animales ("contados N" si se corrigió), productos, costo y costo por animal. Al hacer clic, el detalle. Botón "Registrar consumo por corral" (`inventory:move`). |
-| **Costos** | `GET /inventory/costs` | Solo con `inventory:read-costs`. Período, rubro; totales, por rubro, por mes, por artículo y por ubicación o lote de manejo. |
+| **Elaboración** | `GET /inventory/recipes`, `GET /inventory/productions` | Pestaña del inventario, en dos tarjetas. **Fórmulas**, con filtro Activas, Desactivadas o Todas. Cada fila muestra nombre y producto, lo que rinde, los insumos con su cantidad (avisa si falta stock para una tanda), la última vez y cuántas elaboraciones, el costo estimado total y por unidad, y estas acciones: Elaborar (`inventory:produce`); Editar, Desactivar o Activar, y Borrar solo si nunca se usó (`inventory:manage`). **Elaboraciones**, con filtros de producto y período. Muestra tarjetas con `totals` (elaboraciones, costo de insumos y, con un producto elegido, lo obtenido y el costo promedio por unidad) y una tabla con fecha, producto y fórmula, lo obtenido ("de N" si difiere de lo planeado), los insumos, el costo y el costo por unidad. Al hacer clic se abre el detalle. Botones "Nueva fórmula" (`inventory:manage`) y "Elaborar" (`inventory:produce`). |
+| **Costos** | `GET /inventory/costs` | Solo con `inventory:read-costs`. Período, rubro; totales, por rubro, por mes, por artículo y por ubicación o lote de manejo. Si hubo elaboraciones, la tarjeta "Elaborado" (`produced`, con los insumos usados `usedInProduction`, que no suman al consumo) y, por artículo, "Elaborado: N" y "A elaboración: N". |
 
 ### 24.4 Formularios
 
@@ -3424,6 +3425,26 @@ export interface InventoryBatch {
 - **Ajuste o baja:** tipo (los que admite el rubro), cantidad, fecha, lote (obligatorio en ajuste a favor y vencido), motivo obligatorio.
 - **Consumo por corral:** corral (activos, con los animales de hoy), fecha (hoy por defecto), "Animales que comieron" (vacío = los que cuenta `GET /inventory/pen-consumptions/headcount`; muestre "El sistema cuenta N animales…" y deje escribir otro número), líneas de productos (alimentos, medicamentos e insumos consumibles con stock, agrupados por rubro; un producto no se repite) con su cantidad, cuánto toca por animal y, con costos, el estimado al costo promedio; total estimado y por animal; observaciones. "Agregar producto" hasta 30.
 - **Detalle del consumo por corral:** datos, tabla de productos (cantidad, por animal, costo, costo por animal, total) y botones "Repetir" (abre el formulario con el mismo corral y productos), "Corregir animales" (`PATCH`, con observaciones) y "Anular" (`DELETE`, el stock vuelve). Si un producto está mal: anular y registrar de nuevo.
+- **Fórmula:**
+  - Producto que se elabora: un artículo consumible ya creado, p. ej. «Balanceado engorde», en kg.
+  - Nombre y cantidad base, en la unidad del producto (por defecto 100).
+  - Líneas de insumos: consumibles agrupados por rubro, sin el producto mismo; un insumo no se repite. "Agregar insumo" hasta 30.
+  - Con costos: el estimado total y por unidad, al costo promedio.
+  - Si los insumos van en la misma unidad y no suman la base, avíselo como ayuda, no como error.
+  - Al editar, envíe `lines` completas: la API las reemplaza.
+- **Elaborar:**
+  - "Fórmula" (activas, o "Sin fórmula"). Con fórmula: "Cantidad a elaborar", por defecto su base. Al cambiarla, escale los insumos (`cantidad × objetivo / base`, 3 decimales); después se pueden ajustar. Sin fórmula: elija el producto.
+  - Insumos con su stock: sin stock no se eligen, y avise si se pide más de lo que hay.
+  - "Cantidad obtenida" (lo que se pesó). Si se deja vacía, la suma de los insumos (misma unidad) o lo planeado. Muestre la merma ("Merma: 1 kg (2,0 %) de 50 kg de insumos").
+  - Fecha (no futura), vencimiento (obligatorio en medicamentos), n.º de lote y observaciones.
+  - Con costos: costo de insumos y costo por unidad estimados, aclarando "No incluye mano de obra".
+  - Envíe `recipeId` y `plannedQuantity` solo con fórmula.
+- **Detalle de la elaboración:**
+  - Datos: producto (enlace a la ficha), fórmula, lo planeado, lo obtenido, la merma (`shrinkage`), el costo de insumos, el costo por unidad, el lote elaborado con su saldo y quién la registró.
+  - Tabla de insumos con cantidad, costo y parte del costo (%).
+  - Botones "Repetir" (mismo formulario y cantidades), "Observaciones" (`PATCH`) y "Anular" (`DELETE`: los insumos vuelven y se borra el lote).
+  - Si `batch.movements > 0`, avise que primero hay que anular los movimientos de lo elaborado.
+- **Ficha del artículo elaborado:** el lote con `productionId` dice "Elaboración propia" (enlace a Elaboración) y no tiene "Corregir" ni "Eliminar".
 - Valide en el formulario lo mismo que la API: cantidades enteras en unidades por pieza, sin fechas futuras, no más que el saldo. Muestre el `message` del `400` igual.
 
 ### 24.5 Permisos
@@ -3436,6 +3457,7 @@ export interface InventoryBatch {
 | `inventory:purchase` (+ `read-costs`) | Registrar, corregir y eliminar compras |
 | `inventory:move` | Registrar y anular consumos, también los consumos por corral |
 | `inventory:adjust` | Registrar y anular ajustes y bajas; cambiar el estado y el responsable de herramientas y equipos |
+| `inventory:produce` | Elaborar (balanceado y otras mezclas), corregir sus observaciones y anular. Las fórmulas se crean y editan con `inventory:manage` |
 
 ## 25. Orden sugerido de implementación
 

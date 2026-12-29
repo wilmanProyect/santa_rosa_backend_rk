@@ -1,3 +1,4 @@
+import type { EntityManager } from 'typeorm';
 import { Sex, Species } from '@modules/animals/domain/enums/animal.enums';
 import { GroupStatus, HerdPurpose } from '../herd.enums';
 import { Location } from '../models/location.model';
@@ -106,7 +107,8 @@ export interface IMovementRepository {
   /** Ocupación actual de cada ubicación o lote (los que no tienen animales no aparecen). */
   occupancy(by: 'location' | 'group'): Promise<Map<string, Occupancy>>;
   /** Aplica todos los planes en una sola transacción. */
-  apply(batch: MovementBatch): Promise<void>;
+  /** Registra el lote; con `tx`, dentro de esa transacción. */
+  apply(batch: MovementBatch, tx?: EntityManager): Promise<void>;
   /** Historial del animal, del más reciente al más antiguo. */
   history(animalId: string): Promise<MovementView[]>;
   /**

@@ -26,6 +26,8 @@ export enum NotificationType {
   QUARANTINE_DONE = 'QUARANTINE_DONE',
   /** Cuota de un plan de pagos por vencer (3 días), que vence hoy o vencida. */
   INSTALLMENT_DUE = 'INSTALLMENT_DUE',
+  /** Crías con pasos del protocolo de recién nacidos para hoy o atrasados. */
+  NEWBORN_PROTOCOL_DUE = 'NEWBORN_PROTOCOL_DUE',
 }
 
 /** A qué pantalla lleva la notificación (el frontend arma la ruta). */
@@ -40,6 +42,8 @@ export enum NotificationTarget {
   ANIMAL_GROUP = 'ANIMAL_GROUP',
   /** target_id = id de la venta. */
   SALE = 'SALE',
+  /** target_id = null; la lista de pendientes del protocolo de crías (target_filter = estado). */
+  NEWBORN_PROTOCOL = 'NEWBORN_PROTOCOL',
 }
 
 /** Días antes del parto probable en que se avisa (0 = el día del parto). */
@@ -64,6 +68,7 @@ export const NOTIFICATION_PERMISSION: Record<NotificationType, PermissionCode> =
     [NotificationType.GENERAL_VACCINATION]: PERMISSIONS.HEALTH_WRITE,
     [NotificationType.QUARANTINE_DONE]: PERMISSIONS.ANIMALS_MOVE,
     [NotificationType.INSTALLMENT_DUE]: PERMISSIONS.SALES_READ_ALL,
+    [NotificationType.NEWBORN_PROTOCOL_DUE]: PERMISSIONS.HEALTH_WRITE,
   };
 
 /** Permiso para ver y justificar cada tipo de control. */

@@ -29,6 +29,7 @@ Salvo los marcados como **Público**, todos los endpoints exigen un access token
 - [Control de peso](#control-de-peso)
 - [Productos veterinarios](#productos-veterinarios)
 - [Registro sanitario](#registro-sanitario)
+- [Protocolo de recién nacidos](#protocolo-de-recién-nacidos)
 - [Reproducción](#reproducción)
 - [Recordatorios](#recordatorios)
 - [Revisión de datos](#revisión-de-datos)
@@ -163,6 +164,7 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `health:read` | Sanidad | Ver el registro sanitario, los eventos generales y el catálogo de productos veterinarios |
 | `health:write` | Sanidad | Registrar, corregir y eliminar eventos sanitarios y de manejo |
 | `health:override-withdrawal` | Sanidad | Autorizar la faena de un animal en período de retiro |
+| `health:protocol` | Sanidad | Configurar el protocolo de recién nacidos (pasos, productos, dosis y desde qué nacimiento se sigue) |
 | `veterinary-products:manage` | Sanidad | Administrar el catálogo de productos veterinarios |
 | `reproduction:read` | Reproducción | Ver montas, diagnósticos, partos, indicadores y sus recordatorios |
 | `reproduction:write` | Reproducción | Registrar y corregir montas, diagnósticos, abortos y partos (el parto crea las crías) |
@@ -302,10 +304,14 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `GET` | [`/inventory/movements`](#endpoints) | `inventory:read` |
 | `GET` | [`/inventory/pen-consumptions`](#consumo-por-corral) | `inventory:read` |
 | `GET` | [`/inventory/pen-consumptions/headcount`](#consumo-por-corral) | `inventory:read` |
+| `GET` | [`/inventory/pen-consumptions/age-factors`](#consumo-por-edad-factores) | `inventory:read` |
+| `PUT` | [`/inventory/pen-consumptions/age-factors`](#consumo-por-edad-factores) | `inventory:read` + `inventory:manage` |
 | `GET` | [`/inventory/pen-consumptions/:id`](#consumo-por-corral) | `inventory:read` |
 | `POST` | [`/inventory/pen-consumptions`](#consumo-por-corral) | `inventory:read` + `inventory:move` |
 | `PATCH` | [`/inventory/pen-consumptions/:id`](#consumo-por-corral) | `inventory:read` + `inventory:move` |
 | `DELETE` | [`/inventory/pen-consumptions/:id`](#consumo-por-corral) | `inventory:read` + `inventory:move` |
+| `GET` | [`/animals/:animalId/costs`](#costo-por-animal) | `animals:read` + `inventory:read-costs` |
+| `PUT` | [`/animals/:animalId/purchase-cost`](#costo-por-animal) | `animals:read` + `inventory:read-costs` + `animals:set-price` |
 | `GET` | [`/inventory/recipes`](#elaboración-balanceado) | `inventory:read` |
 | `GET` | [`/inventory/recipes/:id`](#elaboración-balanceado) | `inventory:read` |
 | `POST` | [`/inventory/recipes`](#elaboración-balanceado) | `inventory:read` + `inventory:manage` |
@@ -382,6 +388,15 @@ Los define el sistema en [`permission-catalog.ts`](../src/modules/roles-permissi
 | `GET` | [`/health-records/:id`](#get--patch--delete-health-recordsid) | `health:read` |
 | `PATCH` | [`/health-records/:id`](#get--patch--delete-health-recordsid) | `health:write` |
 | `DELETE` | [`/health-records/:id`](#get--patch--delete-health-recordsid) | `health:write` |
+| `GET` | [`/newborn-protocol`](#get-newborn-protocol) | `health:read` |
+| `PUT` | [`/newborn-protocol/settings`](#configurar-el-protocolo) | `health:protocol` |
+| `POST` | [`/newborn-protocol/steps`](#configurar-el-protocolo) | `health:protocol` |
+| `PATCH` | [`/newborn-protocol/steps/:id`](#configurar-el-protocolo) | `health:protocol` |
+| `DELETE` | [`/newborn-protocol/steps/:id`](#configurar-el-protocolo) | `health:protocol` |
+| `GET` | [`/newborn-protocol/pending`](#get-newborn-protocolpending) | `health:read` |
+| `GET` | [`/newborn-protocol/animals/:animalId`](#get-newborn-protocolanimalsanimalid) | `health:read` |
+| `POST` | [`/newborn-protocol/apply`](#post-newborn-protocolapply) | `health:write` |
+| `DELETE` | [`/newborn-protocol/applications/:id`](#delete-newborn-protocolapplicationsid) | `health:write` |
 | `GET` | [`/animals/:animalId/genetic-category/history`](#categoría-genética) | `animals:read` |
 | `POST` | [`/animals/:animalId/genetic-category/confirm`](#categoría-genética) | `animals:confirm-genetic-category` |
 | `POST` | [`/breeding/check`](#post-breedingcheck) | `reproduction:read` |
@@ -1560,6 +1575,87 @@ Los registros se corrigen o eliminan uno por uno con `PATCH` / `DELETE /health-r
 
 ---
 
+## Protocolo de recién nacidos
+
+Manejo sanitario que se hace a **cada cría** según sus días de vida (ovinos y caprinos). Viene cargado el protocolo de la cabaña:
+
+| Paso | Días | Productos |
+| --- | --- | --- |
+| 24 horas de nacido (Manejo) | 1 | Selenio 0,25 ml |
+| 5 días de nacido (Manejo) | 5 | Complejo B 0,5 ml |
+| 15 días de nacido (Manejo) | 15 | Porcidin 1 ml · Pasta probiótica 2 ml |
+| 60 días de nacido (Manejo) | 60 | Porcidin 2 ml · Minerales y vitaminas Az5 2 ml |
+| Destete (90 días) (Destete) | 90 | Pasta probiótica 3 ml · Doramectina 0,5 ml · Vitaminas y minerales (sin dosis) |
+
+- **Qué crías se siguen:** vivas, de la cabaña (no externas) y nacidas desde `trackingFrom`. Al instalar se toma **el día de la migración**, para que las crías viejas no aparezcan atrasadas; se puede mover hacia atrás.
+- **Cuándo toca un paso:** nacimiento + `ageDays` (1 = a las 24 horas).
+- **Cada producto** se **aplica** o se **omite con motivo** (sin stock, animal débil, indicación del veterinario…). Se puede **cambiar el producto o la dosis** de una aplicación. Un paso está hecho cuando todos sus productos están aplicados u omitidos.
+- **Lo aplicado es un registro sanitario** de la cría (con el tipo del producto, la dosis, la fecha y la nota `Protocolo de recién nacidos: <paso>`), igual que uno cargado a mano: respeta el período de retiro y cumple el control sanitario. Todos los de un mismo registro comparten `eventId`.
+- **Inventario:** si el producto está ligado al catálogo veterinario **y** cargado como medicamento en el inventario (`veterinaryProductId`), la dosis se descuenta (primero el lote que vence antes) y el registro sanitario toma su `cost`. La dosis se convierte a la unidad del artículo (ml → ml o L; g/mg → g o kg; comprimido y dosis → unidades). Sin stock suficiente no se guarda nada (`400` con el nombre del artículo).
+- **Productos del protocolo:** al instalar, cada producto se liga al del catálogo que tenga el **mismo nombre**. Los que no existen quedan solo con el nombre: se registran igual, pero no se descuentan hasta ligarlos (editando el paso).
+
+### `GET /newborn-protocol`
+
+**Permiso:** `health:read`. Devuelve `{ trackingFrom, steps }`. Cada paso: `id`, `name`, `stage`, `ageDays`, `notes`, `isActive`, `applications` (cuántas aplicaciones u omisiones tiene) e `items`. Cada producto (`items[]`):
+
+| Campo | Descripción |
+| --- | --- |
+| `product` | `{ id, name, isActive }` del catálogo veterinario, o `null` si solo tiene nombre. |
+| `productName` | Nombre que se muestra. |
+| `type` | Tipo del registro sanitario: `VITAMINS`, `MINERALS`, `INTERNAL_DEWORMING`, `EXTERNAL_DEWORMING`, `VACCINATION`, `TREATMENT`, `DIAGNOSIS`, `OTHER_PROCEDURE`. |
+| `doseQuantity`, `doseUnit` | Dosis por cría (o `null`). |
+| `stockItem` | `{ id, name, unit }` del medicamento del inventario de donde sale la dosis, o `null`. |
+| `isActive` | `false`: se quitó del paso pero ya tenía aplicaciones (queda en la historia). |
+
+### Configurar el protocolo
+
+**Permiso:** `health:protocol`.
+
+- `PUT /newborn-protocol/settings` `{ trackingFrom }`: desde qué fecha de nacimiento se siguen las crías (no futura).
+- `POST /newborn-protocol/steps` `{ name, stage?, ageDays, notes?, items }`: agrega un paso. `ageDays` de 0 a 730; de 1 a 10 productos, sin repetir. Cada producto: `{ productId?, productName?, type, doseQuantity?, doseUnit? }` (con `productId`, el nombre es el del catálogo; dosis y unidad van juntas).
+- `PATCH /newborn-protocol/steps/:id` `{ name?, stage?, ageDays?, notes?, isActive?, items? }`: `items` reemplaza la lista (los que traen `id` se actualizan; los que faltan se borran, o se desactivan si ya se aplicaron). `isActive: false` saca el paso de pendientes.
+- `DELETE /newborn-protocol/steps/:id` (`204`): solo un paso sin aplicaciones; si tiene, `400` (desactívelo).
+
+### `GET /newborn-protocol/pending`
+
+**Permiso:** `health:read`. Crías con pasos **sin resolver** (algún producto ni aplicado ni omitido), ordenadas por fecha.
+
+| Query | Descripción |
+| --- | --- |
+| `status` | `OVERDUE` (atrasados), `TODAY` (de hoy), `UPCOMING` (próximos) o `ALL` (por defecto, los tres). |
+| `days` | Ventana de "próximos", 1 a 60 días (7 por defecto). |
+| `stepId`, `species`, `locationId` | Filtros. |
+
+Respuesta: `{ today, trackingFrom, totals: { overdue, today, upcoming }, items }`. Cada fila: `animal` (`id`, `earTag`, `name`, `species`, `sex`, `birthDate`, `location` actual), `step` (`id`, `name`, `stage`, `ageDays`), `dueDate`, `status` e `items: [{ itemId, productName, status: PENDING | APPLIED | SKIPPED, applicationId }]`.
+
+### `GET /newborn-protocol/animals/:animalId`
+
+**Permiso:** `health:read`. El protocolo de una cría: `{ animal, trackingFrom, follows, steps }`. `follows` dice si la cría sigue el protocolo. Cada paso trae `dueDate`, `status` (`DONE`, `OVERDUE`, `TODAY`, `UPCOMING`, `LATER`) y sus productos con `application: { id, status, date, healthRecordId, reason, createdBy } | null`. Los pasos y productos desactivados solo aparecen si la cría tiene algo registrado en ellos.
+
+### `POST /newborn-protocol/apply`
+
+**Permiso:** `health:write`. Registra un paso para una o varias crías, **todo o nada**.
+
+| Campo | Tipo | Descripción |
+| --- | --- | --- |
+| `stepId` | uuid | Paso (activo). |
+| `appliedAt` | date | Fecha (no futura ni anterior al nacimiento). |
+| `animalIds` | uuid[] | 1 a 500 crías. |
+| `items` | array | Qué se hace con cada producto del paso: `{ itemId, skip?, reason?, productId?, doseQuantity?, doseUnit? }`. `skip: true` lo omite con `reason` (3 o más letras). `productId` cambia el producto (sin dosis nueva, va sin dosis); `doseQuantity` + `doseUnit` cambian la dosis. |
+| `appliedBy`, `notes` | string | Opcionales; van a cada registro sanitario. |
+| `deductStock` | boolean | `false` registra sin descontar del inventario (por defecto `true`). |
+
+- Lo que una cría ya tiene aplicado u omitido **no se repite** (cuenta en `alreadyDone`).
+- `400` con `errors: [{ animalId, message }]` si alguna cría falla (por ejemplo, un producto no autorizado para su especie): no se guarda nada.
+
+Respuesta `201`: `{ eventId, applied, skipped, alreadyDone, stock: [{ productName, quantity, cost }], cost, notDeducted }`. `notDeducted` lista las dosis que no salieron del inventario y por qué (sin producto del catálogo, sin dosis, no está en el inventario).
+
+### `DELETE /newborn-protocol/applications/:id`
+
+**Permiso:** `health:write` (`204`). Deshace: una omisión vuelve a pendiente; una aplicación **borra su registro sanitario** y la dosis vuelve al inventario. Borrar el registro sanitario desde `DELETE /health-records/:id` hace lo mismo.
+
+---
+
 ## Reproducción
 
 Ciclo de cada hembra: **monta → diagnóstico de preñez → parto** (o aborto, o vacía). Un parto registra de 1 a 4 crías (2 son gemelos y 3 trillizos). Las **crías vivas se crean como animales**; las nacidas muertas solo cuentan para los indicadores.
@@ -2006,6 +2102,7 @@ El sistema avisa en la **campana** de la web y, si el usuario lo acepta, con **n
 | `GENERAL_VACCINATION` | **Vacunación general** de todos los animales a **30, 7 y 1 días**, y el **día** programado. Solo si hay fecha programada (`generalVaccinationDate`). | `health:write` |
 | `QUARANTINE_DONE` | **Cuarentena cumplida**: animales que llevan **21 días** en una ubicación o un lote con `purpose: QUARANTINE`. Un aviso por grupo (lugar y fecha de ingreso), con los aretes. Lleva a la ubicación (`LOCATION`) o al lote (`ANIMAL_GROUP`). | `animals:move` |
 | `INSTALLMENT_DUE` | **Cuota de un plan de pagos** con saldo: a **3 días** de vencer, el **día** que vence y **una vez vencida**. Un aviso por cuota en cada etapa, con el cliente y lo pendiente. Lleva a la venta (`SALE`). | `sales:read-all` |
+| `NEWBORN_PROTOCOL_DUE` | Resumen del [protocolo de recién nacidos](#protocolo-de-recién-nacidos): el día que hay pasos **para hoy** o alguno **se atrasó**, y **los lunes** si queda algo atrasado. Lleva a los pendientes (`NEWBORN_PROTOCOL`, `filter`: `OVERDUE` o `TODAY`). | `health:write` |
 
 - **Revisión diaria:** a la hora configurada (`runHour`, 06:00 por defecto, hora de la cabaña). Si el servidor estuvo apagado a esa hora, corre apenas vuelve. Un mismo aviso **nunca se repite** al mismo usuario.
 - **Partos:** si un día la revisión no corrió, al siguiente se envía la etapa pendiente (por ejemplo, con 4 días se envía la de 5). Si se corrige la fecha de la monta, se vuelve a avisar con la fecha nueva.
@@ -2174,6 +2271,7 @@ La respuesta incluye además `nextGeneralVaccinationDate` (la próxima vacunaci�
   "quarantines": 0,
   "lateFees": 1,        // cuotas que recibieron recargo por mora
   "installments": 2,    // cuotas pendientes avisadas (o ya avisadas) hoy
+  "newbornProtocol": { "today": 1, "overdue": 5, "newlyOverdue": 0, "animals": 3, "notified": true },  // pasos (cría × paso) del protocolo de crías
   "generalVaccination": { "date": "2026-12-01", "daysLeft": 7, "notified": true },  // null sin fecha programada
   "controls": {
     "WEANING": { "overdue": 26, "today": 2, "upcoming": 2, "enteringUpcoming": 2, "newlyOverdue": 0, "notified": true },
@@ -3158,20 +3256,74 @@ Herramientas, equipos e insumos veterinarios no consumibles se **revisan** cada 
 
 #### Consumo por corral
 
-Varios productos dados a **un corral** en una fecha (la ración, sales, un desparasitante en el agua), para saber el **costo por animal**. Cada producto sale como un consumo normal (`CONSUMPTION`, primero lo que vence antes, al costo de su compra) con el corral como `location`, y queda ligado al registro: aparece en `GET /inventory/movements` con `penConsumptionId` y cuenta en el reporte de costos por ubicación.
+Varios productos dados a **un corral** en una fecha (la ración, sales, un desparasitante en el agua). Cada producto sale como un consumo normal (`CONSUMPTION`, primero lo que vence antes, al costo de su compra) con el corral como `location`, y queda ligado al registro: aparece en `GET /inventory/movements` con `penConsumptionId` y cuenta en el reporte de costos por ubicación. **El costo se reparte entre los animales** y queda en el [costo de cada animal](#costo-por-animal).
 
-- `GET /inventory/pen-consumptions/headcount?locationId=&date=` → `{ location: { id, name, type }, date, animals }`: los animales que había en el corral ese día (entraron ese día o antes y no habían salido). `400` si la fecha es futura o el corral no existe.
-- `POST /inventory/pen-consumptions` `{ locationId, date, animalCount?, notes?, lines: [{ itemId, quantity }] }` (`201`, devuelve el detalle):
+**Reparto.** Lo hace la base de datos (`pen_consumption_allocations`) y se rehace solo:
+
+- **Período:** desde el día siguiente al consumo anterior del mismo corral hasta la fecha del consumo (`periodFrom` … `date`). El primer consumo de un corral cubre solo su día. Dos consumos del mismo día cubren el mismo período.
+- **Quiénes:** los animales que estuvieron en el corral en ese período según sus [movimientos](#ubicaciones-y-lotes) (entrada inclusive, salida exclusive: el día que sale ya no cuenta ahí).
+- **Cuánto:** cada animal suma, por cada día que estuvo, su **factor de consumo por edad** ([tabla](#consumo-por-edad-factores); adulto = 1, sin fecha de nacimiento = 1). Su parte (`share`) = sus puntos ÷ los de todos. El monto (`cost`) = `share` × costo del consumo, calculado al leer (si se corrige el costo de una compra, el reparto no queda viejo).
+- **Se rehace** al registrar o anular un consumo, al registrar, corregir o deshacer un movimiento (también con fecha pasada, salidas y partos), al cambiar la fecha de nacimiento de un animal y al cambiar la tabla de factores.
+- Si en el período no hubo animales (o solo crías de factor 0), el consumo queda **sin repartir** (`allocatedShare: 0`).
+- Los consumos registrados antes de esta función se repartieron con el historial de movimientos al migrar.
+
+**Endpoints:**
+
+- `GET /inventory/pen-consumptions/headcount?locationId=&date=` → `{ location: { id, name, type }, date, animals, present }`: los animales que había en el corral ese día (entraron ese día o antes y no habían salido). `present`: `[{ id, earTag, name, species, sex, birthDate, factor }]` con el factor de consumo de ese día. `400` si la fecha es futura o el corral no existe.
+- `POST /inventory/pen-consumptions` `{ locationId, date, animalCount?, addAnimalIds?, removeAnimalIds?, removedToLocationId?, notes?, lines: [{ itemId, quantity }] }` (`201`, devuelve el detalle y `moved: { added, removed, warnings }`):
   - `lines`: de 1 a 30 productos, **uno por línea** (`400` "Hay un producto repetido"). Solo lo que se consume: alimentos, medicamentos e insumos veterinarios consumibles. `quantity` en la unidad del artículo.
-  - `animalCount`: los animales que comieron. **Sin el campo, los que cuenta el sistema** ese día; si el corral no tenía animales, `400` ("indique cuántos animales comieron"). Se guardan los dos: `countedAnimals` (el conteo) y `animalCount` (lo que se usa para el costo por animal).
-  - Todo o nada: si a un producto le falta stock, `400` con su nombre adelante ("Heno: Stock insuficiente al …") y no se descuenta nada.
-  - Fecha no futura; corral existente y activo.
-- `GET /inventory/pen-consumptions` — [paginado](#paginación), del más reciente al más antiguo. Filtros: `locationId`, `itemId` (registros que incluyen ese producto), `from`, `to`. Además de `items` trae `totals: { records, animalCount, totalCost, costPerAnimal }` del filtro completo; `costPerAnimal` es la **suma** del costo por animal de cada registro (lo que costó cada animal del corral en el período: tiene sentido filtrando un corral).
-- Cada registro: `{ id, date, location, animalCount, countedAnimals, notes, products, productNames, totalCost, costPerAnimal, createdAt, createdBy, updatedAt }`.
-- `GET /inventory/pen-consumptions/:id` agrega `lines`: `{ itemId, name, category, unit, quantity, quantityPerAnimal, cost, costPerAnimal, batches: [{ batchId, batchNumber, expiresOn, quantity, unitCost }] }`.
-- `PATCH /inventory/pen-consumptions/:id` `{ animalCount?, notes? }` — corrige los animales (cambia el costo por animal) o las observaciones. Los productos no se editan.
-- `DELETE /inventory/pen-consumptions/:id` — anula el registro (`204`): sus consumos se borran y el stock vuelve a sus compras. Un consumo del registro **no** se anula suelto con `DELETE /inventory/movements/:id` (`400`).
-- Sin `inventory:read-costs` no se envían `totalCost`, `costPerAnimal`, `cost` ni `unitCost`. Queda en la auditoría (`inventory_pen_consumptions`).
+  - `animalCount`: los animales que comieron. **Tiene que coincidir con los del corral:** los que cuenta el sistema ese día + `addAnimalIds` − `removeAnimalIds`. Si no coincide, `400` ("…elija los N que faltan" o "…marque los N que ya no están"). Sin el campo, se toma ese cálculo.
+  - `addAnimalIds`: animales que comieron y el sistema no tenía en el corral. **Entran al corral en la fecha del consumo**; si estaban en otro, esa estadía se cierra. `400` si ya estaban en el corral.
+  - `removeAnimalIds`: animales que el sistema tenía en el corral y ya no están. **Salen del corral en la fecha del consumo** hacia `removedToLocationId` (otro corral) o, sin él, quedan sin corral. `400` si no estaban o si el destino es el mismo corral.
+  - Mover exige `animals:move` (`403` sin él). Valen las reglas del [diálogo Mover](#ubicaciones-y-lotes): fecha no anterior a su ubicación actual, solo animales presentes, etc. Un animal que entró al corral ese mismo día y se saca, se corrige (no queda una estadía de cero días).
+  - Si el corral no tenía animales y no se eligió ninguno, `400` ("…elija los animales que comieron").
+  - Todo o nada: si a un producto le falta stock, `400` con su nombre adelante ("Heno: Stock insuficiente al …"), no se descuenta nada **ni se mueve ningún animal**.
+  - Fecha no futura; corral existente y activo. `countedAnimals` guarda lo que contaba el sistema.
+- `GET /inventory/pen-consumptions` — [paginado](#paginación), del más reciente al más antiguo. Filtros: `locationId`, `itemId` (registros que incluyen ese producto), `from`, `to`. Además de `items` trae `totals: { records, animalCount, totalCost, costPerAnimal }` del filtro completo; `costPerAnimal` es la **suma** del promedio por animal de cada registro (tiene sentido filtrando un corral; el costo real de cada animal está en [Costo por animal](#costo-por-animal)).
+- Cada registro: `{ id, date, periodFrom, location, allocatedAnimals, allocatedShare, animalCount, countedAnimals, notes, products, productNames, totalCost, costPerAnimal, createdAt, createdBy, updatedAt }`. `costPerAnimal` = costo ÷ `animalCount` (promedio simple).
+- `GET /inventory/pen-consumptions/:id` agrega `lines`: `{ itemId, name, category, unit, quantity, quantityPerAnimal, cost, costPerAnimal, batches: [{ batchId, batchNumber, expiresOn, quantity, unitCost }] }` y `allocations`: `[{ animal: { id, earTag, name, species, birthDate }, days, points, share, cost }]` (de la parte mayor a la menor; `points` = días × factor).
+- `PATCH /inventory/pen-consumptions/:id` `{ notes? }` — corrige las observaciones. Los productos no se editan, y **los animales tampoco** (`400` si se envía `animalCount`): se corrigen con sus movimientos y el reparto se rehace solo.
+- `DELETE /inventory/pen-consumptions/:id` — anula el registro (`204`): sus consumos se borran, el stock vuelve a sus compras y el consumo siguiente del corral pasa a cubrir también ese período. Un consumo del registro **no** se anula suelto con `DELETE /inventory/movements/:id` (`400`).
+- Sin `inventory:read-costs` no se envían `totalCost`, `costPerAnimal`, `cost` ni `unitCost` (el reparto llega con días, puntos y parte, sin montos). Queda en la auditoría (`inventory_pen_consumptions`); los movimientos del cuadre, en los de cada animal.
+
+#### Consumo por edad (factores)
+
+Cuánto come un animal según su edad, comparado con un adulto (= 1). Es una tabla de escalones: cada fila vale desde `fromDay` días de vida (0 = el día que nace) hasta la fila siguiente; la última vale para siempre. Una sola tabla para ovinos y caprinos.
+
+Viene cargada con la planilla de prorrateo de la cabaña (factor = % de la cría ÷ % de la madre) y después sube de a poco hasta 1 al año:
+
+| Desde el día | Edad | Factor |
+|---|---|---|
+| 0 | Semana 1 | 0 |
+| 7 | Semana 2 | 0,010 |
+| 14 | Semana 3 | 0,031 |
+| 21 | Semana 4 | 0,064 |
+| 28 | Semana 5 | 0,111 |
+| 35 | Semana 6 | 0,163 |
+| 42 | Semana 7 | 0,220 |
+| 49 | Semana 8 | 0,266 |
+| 56 | Semana 9 | 0,316 |
+| 63 | Semana 10 | 0,351 |
+| 70 | Semana 11 | 0,389 |
+| 77 | Semana 12 | 0,429 |
+| 91 · 122 · 152 · 183 · 213 · 244 · 274 · 304 · 335 | 3 a 11 meses | 0,443 · 0,506 · 0,567 · 0,630 · 0,691 · 0,754 · 0,815 · 0,876 · 0,939 |
+| 365 | 1 año | 1 |
+
+- `GET /inventory/pen-consumptions/age-factors` → `[{ id, fromDay, factor, note }]`, por `fromDay`.
+- `PUT /inventory/pen-consumptions/age-factors` `{ rows: [{ fromDay, factor, note? }] }` — reemplaza la tabla completa (hasta 60 filas; `fromDay` 0–3650; `factor` 0–5 con hasta 3 decimales). Tiene que empezar en el día 0 y no repetir días (`400`). Rehace el reparto de **todos** los consumos y devuelve `{ rows, consumptions }` (cuántos se rehicieron). Queda en la auditoría (`pen_cost_age_factors`).
+
+#### Costo por animal
+
+Lo que lleva gastado cada animal, en bolivianos: **compra + sanidad + alimento**.
+
+- `GET /animals/:animalId/costs` →
+  - `since` / `until` / `days`: desde que nació (nacidos en la cabaña) o entró, hasta su salida o hoy.
+  - `purchase: { cost, applies }`: costo de compra (`applies` = entró de afuera; los nacidos en la cabaña no tienen).
+  - `health: { cost, records, withoutCost, lines: [{ id, date, type, product, cost }] }`: suma del `cost` de sus registros sanitarios (el protocolo de crías lo carga al descontar del inventario; en los demás, el que se cargó). `withoutCost` = registros sin costo.
+  - `feed: { cost, days, costPerDay, byMonth: [{ month, cost, days }], lines: [{ id, date, periodFrom, location, days, points, share, totalCost, cost }] }`: su parte de cada consumo por corral. El alimento **sigue al animal** aunque cambie de corral.
+  - `total`, `costPerDay` (total ÷ `days`).
+  - `sale: { saleId, number, soldOn, price, margin }` si se vendió y el usuario tiene `sales:read` (`margin` = precio − total; si no, `null`).
+- `PUT /animals/:animalId/purchase-cost` `{ purchaseCost }` — carga o corrige lo que costó comprarlo (`null` lo quita; hasta 2 decimales). `400` para los nacidos en la cabaña y los externos. Exige `animals:set-price`. Queda en la auditoría del animal (`animals.purchase_cost`).
 
 #### Elaboración (balanceado)
 
@@ -3218,6 +3370,8 @@ La cabaña mezcla insumos del stock (maíz, soya, núcleo vitamínico…) para h
   - Una salida `PRODUCTION` no se anula suelta con `DELETE /inventory/movements/:id` (`400`), ni se registra a mano con `POST /inventory/items/:id/movements` (`400`).
   - El lote elaborado no se corrige ni se borra con `PATCH`/`DELETE /inventory/batches/:id` (`400`). Trae `productionId` en `batchList` y no cuenta como "última compra" (`lastPurchase`).
 - En `GET /inventory/movements` las salidas y el lote elaborado traen `productionId`; `type=PRODUCED` filtra lo elaborado y `type=PRODUCTION` las salidas.
+
+**Dosis de sanidad.** Una aplicación del [protocolo de recién nacidos](#protocolo-de-recién-nacidos) descuenta la dosis como un consumo (`CONSUMPTION`) que trae `healthRecordId`. No se anula con `DELETE /inventory/movements/:id` (`400`): se borra el registro sanitario y el stock vuelve solo.
 - En `GET /inventory/costs` lo elaborado **no** cuenta como compra:
   - van aparte `produced` (lo elaborado, a su costo) y `usedInProduction` (insumos que salieron a elaboraciones), en `totals`, `byCategory` y `byMonth`;
   - en `byItem` van además `producedQuantity` y `usedInProductionQuantity`;
@@ -3403,8 +3557,11 @@ Basta `inventory:manage`: el formulario del inventario escribe el catálogo sin 
 | `DELETE /inventory/movements/:id` | Igual que al registrarlo | Anula el movimiento; si se repartió entre lotes, **toda la operación**. Un ajuste a favor del que ya se usó parte no se anula (`400`). |
 | `GET /inventory/movements` | `inventory:read` | Historial [paginado](#paginación) de compras y movimientos, del más reciente al más antiguo. Filtros: `itemId`, `category`, `type` (incluye `PURCHASE`), `from`, `to`. |
 | `GET /inventory/costs` | `inventory:read` + `inventory:read-costs` | Reporte de costos del período (`from` y `to` obligatorios, `category` opcional). |
-| `GET /inventory/pen-consumptions` · `GET /inventory/pen-consumptions/:id` · `GET /inventory/pen-consumptions/headcount` | `inventory:read` | Consumos por corral, su detalle y los animales del corral en una fecha. Ver [Consumo por corral](#consumo-por-corral). |
-| `POST` · `PATCH` · `DELETE /inventory/pen-consumptions[/:id]` | `inventory:move` | Registrar varios productos en un corral, corregir los animales, anular. |
+| `GET /inventory/pen-consumptions` · `GET /inventory/pen-consumptions/:id` · `GET /inventory/pen-consumptions/headcount` · `GET /inventory/pen-consumptions/age-factors` | `inventory:read` | Consumos por corral, su detalle con el reparto, los animales del corral en una fecha y la tabla de consumo por edad. Ver [Consumo por corral](#consumo-por-corral). |
+| `POST` · `PATCH` · `DELETE /inventory/pen-consumptions[/:id]` | `inventory:move` (+ `animals:move` para agregar o sacar animales del corral) | Registrar varios productos en un corral (cuadrando los animales), corregir las observaciones, anular. |
+| `PUT /inventory/pen-consumptions/age-factors` | `inventory:manage` | Cambiar la tabla de consumo por edad (rehace todos los repartos). |
+| `GET /animals/:animalId/costs` | `animals:read` + `inventory:read-costs` | [Costo del animal](#costo-por-animal): compra + sanidad + alimento. |
+| `PUT /animals/:animalId/purchase-cost` | + `animals:set-price` | Costo de compra del animal. |
 | `GET /inventory/recipes[/:id]` · `GET /inventory/productions[/:id]` | `inventory:read` | Fórmulas y elaboraciones. Ver [Elaboración](#elaboración-balanceado). |
 | `POST` · `PATCH` · `DELETE /inventory/recipes[/:id]` | `inventory:manage` | Crear, editar, desactivar y borrar (sin uso) fórmulas. |
 | `POST` · `PATCH` · `DELETE /inventory/productions[/:id]` | `inventory:produce` | Elaborar (descuenta insumos y da de alta lo obtenido), corregir observaciones, anular. |

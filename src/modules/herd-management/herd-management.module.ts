@@ -43,5 +43,6 @@ import { MovementController } from './infrastructure/controllers/movement.contro
     AnimalGroupsService,
     MovementsService,
   ],
+  exports: [MovementsService],
 })
 export class HerdManagementModule {}

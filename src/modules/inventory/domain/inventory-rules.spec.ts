@@ -22,6 +22,7 @@ import {
   valueOf,
   assertPenLines,
   assertProductionLines,
+  doseToStock,
   productionCost,
   scaleQuantity,
   shrinkage,
@@ -443,5 +444,24 @@ describe('elaboración', () => {
         InventoryUnit.KG,
       ),
     ).toBeNull();
+  });
+});
+
+describe('dosis sanitaria al stock', () => {
+  it('convierte a la unidad del artículo', () => {
+    expect(doseToStock(0.25, 'ML', InventoryUnit.ML)).toBe(0.25);
+    expect(doseToStock(500, 'ML', InventoryUnit.L)).toBe(0.5);
+    expect(doseToStock(250, 'MG', InventoryUnit.G)).toBe(0.25);
+    expect(doseToStock(1, 'DOSE', InventoryUnit.UNIT)).toBe(1);
+  });
+
+  it('rechaza unidades que no se convierten o que quedan en 0', () => {
+    expect(() => doseToStock(2, 'ML', InventoryUnit.KG)).toThrow(
+      'no se puede descontar',
+    );
+    expect(() => doseToStock(0.25, 'ML', InventoryUnit.L)).toThrow('muy chica');
+    expect(() => doseToStock(0.5, 'TABLET', InventoryUnit.TABLET)).toThrow(
+      'entero',
+    );
   });
 });

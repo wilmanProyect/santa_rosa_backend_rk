@@ -49,6 +49,7 @@ export const PERMISSIONS = {
   HEALTH_READ: 'health:read',
   HEALTH_WRITE: 'health:write',
   HEALTH_OVERRIDE_WITHDRAWAL: 'health:override-withdrawal',
+  HEALTH_PROTOCOL: 'health:protocol',
   VETERINARY_PRODUCTS_MANAGE: 'veterinary-products:manage',
 
   REPRODUCTION_READ: 'reproduction:read',
@@ -271,6 +272,12 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     module: 'Sanidad',
     description:
       'Autorizar la faena de un animal en período de retiro (indicando el motivo)',
+  },
+  {
+    code: PERMISSIONS.HEALTH_PROTOCOL,
+    module: 'Sanidad',
+    description:
+      'Configurar el protocolo de recién nacidos (pasos, productos, dosis y desde qué nacimiento se sigue)',
   },
   {
     code: PERMISSIONS.VETERINARY_PRODUCTS_MANAGE,

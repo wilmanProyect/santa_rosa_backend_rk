@@ -99,6 +99,8 @@ class FakeControls implements Partial<IControlsRepository> {
   installmentsDue = jest.fn((today: string, until: string) =>
     Promise.resolve(this.installments.filter((i) => i.dueOn <= until)),
   );
+  protocol = { today: 0, overdue: 0, newlyOverdue: 0, animals: 0 };
+  newbornProtocolCounts = jest.fn(() => Promise.resolve(this.protocol));
 }
 
 const user = (id: string, perms: string[]) => ({
@@ -425,6 +427,36 @@ describe('Programador', () => {
     expect(vaccination()).toHaveLength(2);
     await daily.run('2026-12-06', 0);
     expect(vaccination()).toHaveLength(4);
+  });
+
+  it('avisa del protocolo de crías con pasos de hoy o atrasados, y los lunes lo atrasado', async () => {
+    const { repo, controls, daily } = setup();
+    const protocol = () =>
+      repo.rows.filter((r) => r.type === NotificationType.NEWBORN_PROTOCOL_DUE);
+
+    // Nada para hoy ni recién atrasado, y no es lunes: no avisa.
+    controls.protocol = { today: 0, overdue: 3, newlyOverdue: 0, animals: 2 };
+    const quiet = await daily.run('2026-12-02', 3);
+    expect(quiet.newbornProtocol.notified).toBe(false);
+    expect(protocol()).toHaveLength(0);
+
+    // Lunes con atrasados: recordatorio semanal a quien tiene health:write.
+    await daily.run('2026-12-07', 1);
+    expect(protocol().map((r) => [r.userId, r.title])).toEqual([
+      ['admin', 'Protocolo de crías: 3 pasos atrasados'],
+      ['vet', 'Protocolo de crías: 3 pasos atrasados'],
+    ]);
+    expect(protocol()[0].targetType).toBe('NEWBORN_PROTOCOL');
+    expect(protocol()[0].targetFilter).toBe('OVERDUE');
+
+    // Pasos para hoy: avisa (una vez por día).
+    controls.protocol = { today: 1, overdue: 0, newlyOverdue: 0, animals: 1 };
+    await daily.run('2026-12-08', 2);
+    await daily.run('2026-12-08', 2);
+    expect(protocol()).toHaveLength(4);
+    expect(protocol()[2].title).toBe('Protocolo de crías: 1 paso para hoy');
+    expect(protocol()[2].body).toContain('1 cría');
+    expect(protocol()[2].targetFilter).toBe('TODAY');
   });
 
   it('sin fecha programada no avisa de la vacunación general', async () => {

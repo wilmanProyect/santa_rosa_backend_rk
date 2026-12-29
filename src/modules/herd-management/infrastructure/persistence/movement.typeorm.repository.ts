@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { UUID } from '@shared/domain/value-objects/uuid.vo';
 import {
   AnimalStatus,
@@ -152,9 +152,11 @@ export class MovementTypeormRepository implements IMovementRepository {
     );
   }
 
-  async apply(batch: MovementBatch): Promise<void> {
+  async apply(batch: MovementBatch, tx?: EntityManager): Promise<void> {
     const { date, reason, actorId } = batch;
-    await this.dataSource.transaction(async (manager) => {
+    const run = (fn: (manager: EntityManager) => Promise<void>) =>
+      tx ? fn(tx) : this.dataSource.transaction(fn);
+    await run(async (manager) => {
       for (const { animalId, plan } of batch.plans) {
         if (plan.kind === 'UNCHANGED') continue;
         if (plan.kind === 'REPLACE') {

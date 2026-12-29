@@ -20,6 +20,7 @@ import { HerdManagementModule } from './modules/herd-management/herd-management.
 import { ExchangeRatesModule } from './modules/exchange-rates/exchange-rates.module';
 import { SalesModule } from './modules/sales/sales.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
+import { NewbornProtocolModule } from './modules/newborn-protocol/newborn-protocol.module';
 import { buildDataSourceOptions } from './database/database.config';
 
 @Module({
@@ -41,6 +42,7 @@ import { buildDataSourceOptions } from './database/database.config';
     ExchangeRatesModule,
     SalesModule,
     InventoryModule,
+    NewbornProtocolModule,
     // Carga de variables de entorno globalmente
     ConfigModule.forRoot({
       isGlobal: true,

@@ -242,6 +242,54 @@ export function assertQuantity(quantity: number, unit: InventoryUnit): void {
   }
 }
 
+/** Unidad de dosis del registro sanitario (catálogo veterinario). */
+export type DoseUnitCode = 'ML' | 'G' | 'MG' | 'TABLET' | 'DOSE';
+
+/** Cuánto vale una unidad de dosis en cada unidad del inventario. */
+const DOSE_FACTORS: Record<
+  DoseUnitCode,
+  Partial<Record<InventoryUnit, number>>
+> = {
+  ML: { [InventoryUnit.ML]: 1, [InventoryUnit.L]: 0.001 },
+  G: { [InventoryUnit.G]: 1, [InventoryUnit.KG]: 0.001 },
+  MG: { [InventoryUnit.G]: 0.001, [InventoryUnit.KG]: 0.000001 },
+  TABLET: { [InventoryUnit.TABLET]: 1, [InventoryUnit.UNIT]: 1 },
+  DOSE: { [InventoryUnit.DOSE]: 1, [InventoryUnit.UNIT]: 1 },
+};
+
+const DOSE_LABEL: Record<DoseUnitCode, string> = {
+  ML: 'ml',
+  G: 'g',
+  MG: 'mg',
+  TABLET: 'comprimidos',
+  DOSE: 'dosis',
+};
+
+/**
+ * Una dosis llevada a la unidad del artículo del inventario (3 decimales), para
+ * descontarla del stock. Error si no se puede convertir o si queda en 0.
+ */
+export function doseToStock(
+  dose: number,
+  doseUnit: DoseUnitCode,
+  itemUnit: InventoryUnit,
+): number {
+  const factor = DOSE_FACTORS[doseUnit][itemUnit];
+  if (factor === undefined) {
+    throw new DomainError(
+      `la dosis en ${DOSE_LABEL[doseUnit]} no se puede descontar de un artículo en ${UNIT_LABEL[itemUnit]}`,
+    );
+  }
+  const quantity = fromMilli(Math.round(dose * factor * 1000));
+  if (quantity <= 0) {
+    throw new DomainError(
+      `la dosis es muy chica para descontarla en ${UNIT_LABEL[itemUnit]}: lleve el artículo en una unidad menor`,
+    );
+  }
+  assertQuantity(quantity, itemUnit);
+  return quantity;
+}
+
 /** Los alimentos se llevan siempre en kg. */
 export function assertItemUnit(
   category: InventoryCategory,

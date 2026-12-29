@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -21,13 +22,15 @@ import {
   CreatePenConsumptionDto,
   ListPenConsumptionsQueryDto,
   PenHeadcountQueryDto,
+  ReplaceAgeFactorsDto,
   UpdatePenConsumptionDto,
 } from '../application/inventory-pen.dto';
 
 /**
  * Consumo por corral: varios productos del inventario dados a un corral en
- * una fecha, con los animales que había para sacar el costo por animal. Los
- * montos exigen `inventory:read-costs`.
+ * una fecha. El costo se reparte entre los animales del corral según los días
+ * que estuvieron y su factor de consumo por edad. Los montos exigen
+ * `inventory:read-costs`.
  */
 @ApiTags('Inventario')
 @ApiBearerAuth()
@@ -40,6 +43,28 @@ export class InventoryPenController {
   @ApiOperation({ summary: 'Animales que había en el corral en una fecha' })
   headcount(@Query() query: PenHeadcountQueryDto) {
     return this.service.headcount(query.locationId, query.date);
+  }
+
+  @Get('age-factors')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ)
+  @ApiOperation({
+    summary: 'Factores de consumo por edad (adulto = 1) para repartir el costo',
+  })
+  ageFactors() {
+    return this.service.ageFactors();
+  }
+
+  @Put('age-factors')
+  @RequirePermissions(PERMISSIONS.INVENTORY_READ, PERMISSIONS.INVENTORY_MANAGE)
+  @ApiOperation({
+    summary:
+      'Reemplazar la tabla de factores (rehace el reparto de todos los consumos)',
+  })
+  replaceAgeFactors(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Body() dto: ReplaceAgeFactorsDto,
+  ) {
+    return this.service.replaceAgeFactors(actor, dto);
   }
 
   @Get()
@@ -76,7 +101,7 @@ export class InventoryPenController {
 
   @Patch(':id')
   @RequirePermissions(PERMISSIONS.INVENTORY_READ, PERMISSIONS.INVENTORY_MOVE)
-  @ApiOperation({ summary: 'Corregir los animales o las observaciones' })
+  @ApiOperation({ summary: 'Corregir las observaciones' })
   update(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,

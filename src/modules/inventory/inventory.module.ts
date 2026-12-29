@@ -3,7 +3,12 @@ import { ExchangeRatesModule } from '@modules/exchange-rates/exchange-rates.modu
 import { StorageModule } from '@shared/infrastructure/storage/storage.module';
 import { ImagesModule } from '@shared/infrastructure/images/images.module';
 import { VeterinaryModule } from '@modules/veterinary/veterinary.module';
+import { HerdManagementModule } from '@modules/herd-management/herd-management.module';
 import { InventoryService } from './application/inventory.service';
+import { AnimalCostsService } from './application/animal-costs.service';
+import { AnimalCostsController } from './infrastructure/animal-costs.controller';
+import { AnimalCostsRepository } from './infrastructure/animal-costs.repository';
+import { InventoryHealthService } from './application/inventory-health.service';
 import { InventoryPhotosService } from './application/inventory-photos.service';
 import { InventoryPenService } from './application/inventory-pen.service';
 import { InventoryProductionService } from './application/inventory-production.service';
@@ -23,13 +28,23 @@ import { InventoryRepository } from './infrastructure/inventory.repository';
  * mezcla insumos del stock con una fórmula y da de alta lo obtenido.
  */
 @Module({
-  imports: [ExchangeRatesModule, StorageModule, ImagesModule, VeterinaryModule],
+  imports: [
+    ExchangeRatesModule,
+    StorageModule,
+    ImagesModule,
+    VeterinaryModule,
+    HerdManagementModule,
+  ],
   controllers: [
+    AnimalCostsController,
     InventoryController,
     InventoryPenController,
     InventoryProductionController,
   ],
   providers: [
+    AnimalCostsRepository,
+    AnimalCostsService,
+    InventoryHealthService,
     InventoryRepository,
     InventoryPenRepository,
     InventoryPenService,
@@ -39,6 +54,6 @@ import { InventoryRepository } from './infrastructure/inventory.repository';
     InventoryProductionService,
     InventoryService,
   ],
-  exports: [InventoryService],
+  exports: [InventoryService, InventoryHealthService],
 })
 export class InventoryModule {}

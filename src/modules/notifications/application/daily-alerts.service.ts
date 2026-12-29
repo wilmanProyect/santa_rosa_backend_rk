@@ -23,6 +23,7 @@ import {
   CONTROLS_REPOSITORY,
   ControlCounts,
   DueInstallmentRow,
+  NewbornProtocolCounts,
   NOTIFICATIONS_REPOSITORY,
   UpcomingBirthRow,
 } from '../domain/notifications.repository.interface';
@@ -66,6 +67,8 @@ export interface DailyRunResult {
   lateFees: number;
   /** Cuotas pendientes avisadas o ya avisadas (por vencer, hoy o vencidas). */
   installments: number;
+  /** Protocolo de recién nacidos: pasos de hoy y atrasados (cría × paso). */
+  newbornProtocol: NewbornProtocolCounts & { notified: boolean };
   created: number;
   purged: number;
 }
@@ -233,6 +236,32 @@ export class DailyAlertsService {
       )
     ).length;
 
+    // 6. Protocolo de recién nacidos: un resumen cuando hay pasos para hoy o
+    //    alguno se atrasó, y los lunes si queda algo atrasado.
+    const protocol = await this.controls.newbornProtocolCounts(today);
+    let protocolNotified = false;
+    if (
+      protocol.today > 0 ||
+      protocol.newlyOverdue > 0 ||
+      (weekday === WEEKLY_DIGEST_WEEKDAY && protocol.overdue > 0)
+    ) {
+      const inserted = await this.dispatcher.publish(
+        NotificationType.NEWBORN_PROTOCOL_DUE,
+        [
+          {
+            title: newbornProtocolTitle(protocol),
+            body: newbornProtocolBody(protocol),
+            targetType: NotificationTarget.NEWBORN_PROTOCOL,
+            targetId: null,
+            targetFilter: protocol.overdue > 0 ? 'OVERDUE' : 'TODAY',
+            dedupKey: `newborn-protocol:${today}`,
+          },
+        ],
+      );
+      created += inserted.length;
+      protocolNotified = inserted.length > 0;
+    }
+
     const purged = await this.repository.purge(PURGE_READ_DAYS, PURGE_ANY_DAYS);
     this.logger.log(
       `Revisión del ${today}: ${birthItems.length} avisos de parto, ${created} notificaciones nuevas, ${purged} viejas borradas`,
@@ -245,10 +274,28 @@ export class DailyAlertsService {
       quarantines: cohorts.length,
       lateFees,
       installments: installmentItems.length,
+      newbornProtocol: { ...protocol, notified: protocolNotified },
       created,
       purged,
     };
   }
+}
+
+const steps = (n: number) => `${n} ${n === 1 ? 'paso' : 'pasos'}`;
+
+function newbornProtocolTitle(c: NewbornProtocolCounts): string {
+  const parts = [
+    c.today > 0 ? `${steps(c.today)} para hoy` : null,
+    c.overdue > 0
+      ? `${steps(c.overdue)} ${c.overdue === 1 ? 'atrasado' : 'atrasados'}`
+      : null,
+  ].filter(Boolean);
+  return `Protocolo de crías: ${parts.join(', ')}`;
+}
+
+function newbornProtocolBody(c: NewbornProtocolCounts): string {
+  const crias = `${c.animals} ${c.animals === 1 ? 'cría' : 'crías'}`;
+  return `${crias} con productos del protocolo de recién nacidos por aplicar. Regístrelos o indique por qué no se aplican.`;
 }
 
 const money = (amount: number, currency: string) =>

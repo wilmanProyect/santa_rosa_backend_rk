@@ -5,6 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import type { EntityManager } from 'typeorm';
 import { DomainError } from '@shared/domain/errors/domain.error';
 import { toDateOnly } from '@shared/domain/date-only';
 import {
@@ -22,6 +23,7 @@ import type {
   IAnimalGroupRepository,
   ILocationRepository,
   IMovementRepository,
+  MovementBatch,
   MovementView,
 } from '../domain/repositories/herd.repository.interface';
 import { MAX_ANIMALS_PER_MOVE, MoveAnimalsDto } from './dtos/movement.dto';
@@ -54,6 +56,20 @@ export class MovementsService {
    * en una sola operación: o se registran todos o ninguno.
    */
   async move(actorId: string, dto: MoveAnimalsDto): Promise<MoveResult> {
+    const { batch, result } = await this.prepare(actorId, dto);
+    await this.movements.apply(batch);
+    return result;
+  }
+
+  /**
+   * Valida un movimiento y arma lo que hay que registrar, sin guardarlo: para
+   * registrarlo junto con otra operación (p. ej. un consumo por corral) con
+   * `applyPrepared` dentro de la misma transacción.
+   */
+  async prepare(
+    actorId: string,
+    dto: MoveAnimalsDto,
+  ): Promise<{ batch: MovementBatch; result: MoveResult }> {
     const sources = [dto.animalIds, dto.fromLocationId, dto.fromGroupId];
     if (sources.filter((s) => s !== undefined).length !== 1) {
       throw new BadRequestException(
@@ -123,14 +139,22 @@ export class MovementsService {
       if (warning) warnings.push(warning);
     }
 
-    await this.movements.apply({
+    const batch: MovementBatch = {
       date,
       reason: dto.reason?.trim() || null,
       actorId,
       plans,
-    });
+    };
     const unchanged = plans.filter((p) => p.plan.kind === 'UNCHANGED').length;
-    return { moved: plans.length - unchanged, unchanged, warnings };
+    return {
+      batch,
+      result: { moved: plans.length - unchanged, unchanged, warnings },
+    };
+  }
+
+  /** Registra un movimiento armado con `prepare` dentro de `tx`. */
+  applyPrepared(batch: MovementBatch, tx: EntityManager): Promise<void> {
+    return this.movements.apply(batch, tx);
   }
 
   async history(animalId: string): Promise<MovementView[]> {

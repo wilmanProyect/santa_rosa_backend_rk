@@ -1023,6 +1023,11 @@ export class InventoryService {
           'Este consumo es parte de un consumo por corral: anúlelo o corríjalo desde allí',
         );
       }
+      if (rows[0].healthRecordId) {
+        throw new DomainError(
+          'Este consumo es la dosis de una aplicación sanitaria: borre el registro sanitario y el stock vuelve solo',
+        );
+      }
       await this.repository.lockItem(tx, itemId);
       for (const row of rows.filter((r) => INCOMING.has(r.type))) {
         const batch = (await this.repository.findBatch(row.batchId, tx))!;

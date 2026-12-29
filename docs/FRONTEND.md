@@ -351,16 +351,19 @@ export const can = (granted: string[], ...required: Permission[]) =>
 | Ver el registro sanitario y el catálogo de productos | `health:read` |
 | Registrar, corregir o eliminar eventos sanitarios; aplicación masiva | `health:write` |
 | Autorizar una faena en período de retiro | `health:override-withdrawal` |
+| Menú **Sanidad › Protocolo de crías** (pendientes y protocolo) y tarjeta del protocolo en la ficha | `health:read` |
+| Registrar, omitir o deshacer pasos del protocolo de crías | `health:write` |
+| Editar el protocolo de crías (pasos, productos, dosis, fecha de inicio) | `health:protocol` |
 | Administrar productos veterinarios | `veterinary-products:manage` |
 | Botón "Confirmar categoría ABSID" en la ficha | `animals:confirm-genetic-category` |
-| Menú **Reproducción** (montas, partos, indicadores) y pestaña "Reproducción" de la ficha | `reproduction:read` |
+| Menú **Producción** (montas, partos, indicadores) y pestaña "Reproducción" de la ficha | `reproduction:read` |
 | Registrar o corregir montas, diagnósticos y abortos | `reproduction:write` |
 | Registrar un parto (crea las crías) | `reproduction:write` + `animals:create` |
 | Autorizar una monta entre parientes | `reproduction:override-kinship` |
 | Aviso "Datos por revisar" en fichas y listados, y menú **Datos por revisar** | `reviews:read` |
 | Botón "Marcar como corregido" y "Reabrir" | `reviews:resolve` |
 | Recordatorios en el inicio | `animals:read` + `health:read` (diagnósticos y partos: + `reproduction:read`) |
-| Menú **Indicadores** (rebaño, inventario, crecimiento, mortalidad) | `indicators:read` + `animals:read` |
+| Menú **Dashboard › Indicadores** (rebaño, inventario, crecimiento, mortalidad) | `indicators:read` + `animals:read` |
 | Pestaña **Costos sanitarios** de Indicadores | `indicators:read` + `health:read` |
 | Menú **Ubicaciones y lotes**, filtros por corral y lote, pestaña "Movimientos" de la ficha | `animals:read` |
 | Crear, editar, desactivar y eliminar ubicaciones | `locations:manage` |
@@ -2108,6 +2111,22 @@ Para registrar varias cosas a la vez (por ejemplo, desparasitación + vitaminas 
 
 `GET /health-records?general=true` lista las limpiezas de corral y los demás eventos de instalaciones que se agreguen.
 
+### 15.6 Protocolo de crías
+
+Manejo sanitario de cada recién nacido según sus días de vida (Selenio a las 24 horas, Complejo B a los 5 días, Porcidin y pasta probiótica a los 15, Porcidin y minerales a los 60, y el destete a los 90). Referencia en [API.md](API.md#protocolo-de-recién-nacidos).
+
+- **Dónde:** menú **Sanidad › Protocolo de crías** (`/sanidad/protocolo-crias`), con `health:read`. Dos pestañas:
+  - **Pendientes:** `GET /newborn-protocol/pending`. Totales (atrasados, para hoy, próximos) que filtran al tocarlos; filtros por estado, paso, especie y corral. Cada fila es una cría × paso, con sus productos como chips (pendiente, ✓ aplicado, tachado si se omitió).
+  - **Protocolo:** `GET /newborn-protocol`. La fecha "Nacidas desde" (`PUT /newborn-protocol/settings`) y la tabla de pasos con sus productos y dosis. Avise los productos **sin ligar al catálogo** o **que no están en el inventario**: se registran, pero no descuentan stock. Editar, desactivar y borrar (solo si no tiene aplicaciones) piden `health:protocol`.
+- **Registrar** (`health:write`): por fila, o eligiendo varias filas **del mismo paso** ("Elegir todas de este paso") y "Registrar para N". El diálogo muestra cada producto del paso con **Aplicar** / **No se aplica**:
+  - Aplicar: producto (el del protocolo u otro del catálogo autorizado para la especie) y dosis, precargados.
+  - No se aplica: motivo obligatorio.
+  - Fecha (no futura), "Aplicado por", observaciones y "Descontar las dosis del inventario" (marcado).
+  - Envía `POST /newborn-protocol/apply`. Si el `400` trae `errors`, muestre la cría y el mensaje. Si la respuesta trae `notDeducted` o `alreadyDone`, muestre el resumen antes de cerrar.
+  - Lo que la cría ya tiene registrado no se vuelve a ofrecer.
+- **Ficha del animal**, pestaña Sanidad: tarjeta **Protocolo de crías** (`GET /newborn-protocol/animals/:id`) con cada paso, su fecha y estado, lo aplicado ("Aplicado el …") y lo omitido con su motivo. "Registrar" en los pasos pendientes y "Deshacer" en lo registrado (`DELETE /newborn-protocol/applications/:id`: si estaba aplicado, borra el registro sanitario y devuelve la dosis al inventario). No se muestra si la cría no sigue el protocolo y no tiene nada registrado.
+- Lo aplicado aparece en el historial sanitario como un evento más. Borrar ese registro desde el historial también vuelve el paso a pendiente.
+
 ---
 
 ## 16. Recordatorios en el inicio
@@ -2364,16 +2383,16 @@ Avisos en una **campana** y como **notificaciones push** del navegador, una pant
 ### 20.1 Tipos
 
 ```ts
-export type NotificationType = 'BIRTH_UPCOMING' | 'WEANING_DUE' | 'WEIGHING_DUE' | 'HEALTH_DUE' | 'GENERAL_VACCINATION' | 'QUARANTINE_DONE' | 'INSTALLMENT_DUE';
+export type NotificationType = 'BIRTH_UPCOMING' | 'WEANING_DUE' | 'WEIGHING_DUE' | 'HEALTH_DUE' | 'GENERAL_VACCINATION' | 'QUARANTINE_DONE' | 'INSTALLMENT_DUE' | 'NEWBORN_PROTOCOL_DUE';
 export type ControlType = 'WEANING' | 'WEIGHING' | 'HEALTH';
 export type ControlState = 'OVERDUE' | 'TODAY' | 'UPCOMING' | 'LATER';
 
 export interface NotificationTarget {
-  type: 'BREEDING_SERVICE' | 'CONTROLS' | 'LOCATION' | 'ANIMAL_GROUP' | 'SALE';
+  type: 'BREEDING_SERVICE' | 'CONTROLS' | 'LOCATION' | 'ANIMAL_GROUP' | 'SALE' | 'NEWBORN_PROTOCOL';
   /** Id de la monta (BREEDING_SERVICE), de la ubicación (LOCATION), del lote (ANIMAL_GROUP) o de la venta (SALE). */
   id: Uuid | null;
-  /** Tipo de control (CONTROLS). */
-  filter: ControlType | null;
+  /** Tipo de control (CONTROLS) o estado de los pendientes del protocolo de crías (NEWBORN_PROTOCOL). */
+  filter: ControlType | 'OVERDUE' | 'TODAY' | null;
 }
 
 export interface AppNotification {
@@ -2471,6 +2490,7 @@ export function notificationUrl(target: NotificationTarget | null): string {
   if (target?.type === 'LOCATION' && target.id) return `/ubicaciones/${target.id}`;
   if (target?.type === 'ANIMAL_GROUP' && target.id) return `/lotes/${target.id}`;
   if (target?.type === 'SALE' && target.id) return SALES_ROUTES.detail(target.id);
+  if (target?.type === 'NEWBORN_PROTOCOL') return `/sanidad/protocolo-crias${target.filter ? `?estado=${target.filter}` : ''}`;
   return '/notificaciones';
 }
 ```
@@ -2657,7 +2677,7 @@ En `/configuracion`, una sección **"Controles y avisos"**, visible con `notific
 
 Tablero de solo lectura con los datos ya cargados. Detalle de cada respuesta en [API.md](API.md#indicadores).
 
-- **Dónde:** menú **Indicadores**, visible con `indicators:read` + `animals:read`. La pestaña **Costos sanitarios** pide además `health:read`: ocúltela sin ese permiso.
+- **Dónde:** menú **Dashboard › Indicadores**, visible con `indicators:read` + `animals:read`. La pestaña **Costos sanitarios** pide además `health:read`: ocúltela sin ese permiso.
 - **Filtro común:** especie (Todas / Ovinos / Caprinos). En **Crecimiento** la especie es obligatoria: preseleccione Ovinos.
 - **Pestañas sugeridas:**
 
@@ -3273,7 +3293,8 @@ Existencias y costo de alimentos, medicamentos veterinarios, insumos veterinario
 - **El stock nunca se edita:** no hay campo "stock" en el formulario del artículo. Se cambia con una compra, un consumo, un ajuste o una baja.
 - **Sanidad = dos rubros:** **Medicamentos veterinarios** (`MEDICINE`) e **Insumos veterinarios** (`VET_SUPPLY`: equipos, instrumental, accesorios y consumibles como bisturí, jeringas, guantes). Son distintos de alimentos, herramientas y equipos.
 - **Lo que se consume:** alimentos, medicamentos y los insumos veterinarios **consumibles** (`supplyType: CONSUMABLE`). Herramientas, equipos y los insumos veterinarios que no son consumibles no se consumen ni vencen: no muestre "Registrar consumo" ni "Vencido", ni el campo de vencimiento en sus compras.
-- **Consumo por corral:** varios productos dados a un corral en una fecha; cada uno es un consumo normal y el registro guarda los animales que había (contados por el sistema o corregidos) para el **costo por animal**. Lo usará el tablero de indicadores.
+- **Consumo por corral:** varios productos dados a un corral en una fecha; cada uno es un consumo normal. Su costo **se reparte entre los animales** que estuvieron en el corral en el período, según los días y su **consumo por edad** (adulto = 1; una cría de 6 semanas, 0,163). Al registrar, los animales del corral tienen que coincidir con los que comieron: si no, se eligen los que faltan (entran al corral) o se marcan los que ya no están (salen).
+- **Costo por animal:** compra + sanidad + alimento, en la pestaña **Costos** de la ficha.
 - **Herramientas y equipos** (también los insumos veterinarios no consumibles): el artículo lleva **uso** (`purpose`, para qué se utiliza) y marca y modelo (`description`); cada **ingreso** (compra) lleva fecha de ingreso, costo, n.º de serie, cantidad, **estado** (`condition`, obligatorio) y **responsable** (`responsible`). El estado y el responsable se cambian sin tocar la compra con `PATCH /inventory/batches/:id/custody` (`inventory:adjust`).
 - **Fotos:** todo artículo puede tener hasta 10, una principal. En herramientas, equipos e insumos veterinarios no consumibles son **obligatorias antes del primer ingreso**: deshabilite "Registrar ingreso" y muestre "Falta la foto" mientras `photos === 0`. Subir, cambiar y borrar: `inventory:manage` o `inventory:adjust`.
 - **Revisión periódica** (los mismos durables): cada `reviewIntervalMonths` meses (por defecto 6; vacío = sin revisión) se revisa cada ingreso con saldo. La revisión registra fecha, estado encontrado, responsable, observaciones y una foto opcional, y **actualiza el estado** del ingreso. Avise las vencidas y las próximas (15 días).
@@ -3401,8 +3422,8 @@ export interface InventoryBatch {
 | --- | --- | --- |
 | **Inventario** | `GET /inventory/summary`, `GET /inventory/items` | Tarjetas por rubro (artículos, valor del stock, avisos). Avisos: bajo el mínimo, por vencer, vencidos con saldo. Tabla: nombre, rubro, stock con su unidad, mínimo, valor, próximo vencimiento, etiquetas "Bajo mínimo", "Por vencer", "Vencido". Filtros: rubro (pestañas: Todos, Alimentos, Medicamentos veterinarios, Insumos veterinarios, Herramientas, Equipos), texto (también busca el principio activo), estado, aviso; en medicamentos, la categoría (`productCategory`); en insumos veterinarios, el tipo (`supplyType`); en herramientas, equipos e insumos veterinarios, el estado de las unidades (`condition`). En medicamentos muestre categoría, tipo y principio activo bajo el nombre; en herramientas y equipos, el uso, las unidades por estado y los responsables. Botón "Nuevo artículo". |
 | **Ficha del artículo** | `GET /inventory/items/:id` | Datos, stock, valor y costo promedio; en medicamentos, la ficha del medicamento (tipo, categoría, principio activo y concentración, laboratorio, presentación, vía y dosis, retiro de carne y leche, especies, receta, refrigeración); en insumos veterinarios, su tipo; en herramientas y equipos, marca y modelo, uso, unidades por estado y responsables, y la tabla se llama **Ingresos** (fecha de ingreso, n.º de serie, saldo, costo, estado con su responsable y el botón "Estado y responsable"); tabla de compras con saldo, vencimiento y estado; historial (`GET /inventory/movements?itemId=`). Botones: Registrar compra, Registrar consumo, Ajuste o baja, Editar, Desactivar. |
-| **Movimientos** | `GET /inventory/movements` | Historial general con filtros de rubro, tipo y período. Anular (con confirmación: si se repartió entre lotes se anula todo). Los consumos con `penConsumptionId` dicen "Consumo por corral: …" y no se anulan sueltos. Lo mismo las filas con `productionId`: "Salida a elaboración" (`PRODUCTION`) y "Elaboración" (`PRODUCED`, con el detalle "Elaboración propia"). |
-| **Por corral** | `GET /inventory/pen-consumptions` | Pestaña del inventario. Filtros: corral y período. Tarjetas con `totals` (registros, costo total y, con un corral elegido, el costo acumulado por animal). Tabla: fecha y corral, animales ("contados N" si se corrigió), productos, costo y costo por animal. Al hacer clic, el detalle. Botón "Registrar consumo por corral" (`inventory:move`). |
+| **Movimientos** | `GET /inventory/movements` | Historial general con filtros de rubro, tipo y período. Anular (con confirmación: si se repartió entre lotes se anula todo). Los consumos con `penConsumptionId` dicen "Consumo por corral: …" y no se anulan sueltos. Lo mismo las filas con `productionId`: "Salida a elaboración" (`PRODUCTION`) y "Elaboración" (`PRODUCED`, con el detalle "Elaboración propia"). Los consumos con `healthRecordId` son dosis del protocolo de crías: dicen "Aplicación sanitaria" y no tienen "Anular" (se anulan borrando el registro sanitario). |
+| **Por corral** | `GET /inventory/pen-consumptions` | Pestaña del inventario. Filtros: corral y período. Tarjetas con `totals` (registros, costo total y, con un corral elegido, el promedio acumulado por animal). Tabla: fecha y corral, animales ("contados N" si se cuadró), productos (con la etiqueta "Sin repartir" si `allocatedShare` es 0), costo y promedio por animal. Al hacer clic, el detalle. Botones "Consumo por edad" (la tabla de factores; editable con `inventory:manage`) y "Registrar consumo por corral" (`inventory:move`). |
 | **Elaboración** | `GET /inventory/recipes`, `GET /inventory/productions` | Pestaña del inventario, en dos tarjetas. **Fórmulas**, con filtro Activas, Desactivadas o Todas. Cada fila muestra nombre y producto, lo que rinde, los insumos con su cantidad (avisa si falta stock para una tanda), la última vez y cuántas elaboraciones, el costo estimado total y por unidad, y estas acciones: Elaborar (`inventory:produce`); Editar, Desactivar o Activar, y Borrar solo si nunca se usó (`inventory:manage`). **Elaboraciones**, con filtros de producto y período. Muestra tarjetas con `totals` (elaboraciones, costo de insumos y, con un producto elegido, lo obtenido y el costo promedio por unidad) y una tabla con fecha, producto y fórmula, lo obtenido ("de N" si difiere de lo planeado), los insumos, el costo y el costo por unidad. Al hacer clic se abre el detalle. Botones "Nueva fórmula" (`inventory:manage`) y "Elaborar" (`inventory:produce`). |
 | **Costos** | `GET /inventory/costs` | Solo con `inventory:read-costs`. Período, rubro; totales, por rubro, por mes, por artículo y por ubicación o lote de manejo. Si hubo elaboraciones, la tarjeta "Elaborado" (`produced`, con los insumos usados `usedInProduction`, que no suman al consumo) y, por artículo, "Elaborado: N" y "A elaboración: N". |
 
@@ -3423,8 +3444,11 @@ export interface InventoryBatch {
 - **Tabla de compras:** saldo, lo que entró ("de 500 kg") y lo que se compró si fue en otra medida ("20 fardos de 25 kg", "2 quintales"); costo: total pagado y costo por unidad.
 - **Consumo:** cantidad (con el stock disponible al lado), fecha, lote (opcional: "Automático: primero el que vence antes"; no liste lotes vencidos ni agotados), ubicación y lote de manejo opcionales.
 - **Ajuste o baja:** tipo (los que admite el rubro), cantidad, fecha, lote (obligatorio en ajuste a favor y vencido), motivo obligatorio.
-- **Consumo por corral:** corral (activos, con los animales de hoy), fecha (hoy por defecto), "Animales que comieron" (vacío = los que cuenta `GET /inventory/pen-consumptions/headcount`; muestre "El sistema cuenta N animales…" y deje escribir otro número), líneas de productos (alimentos, medicamentos e insumos consumibles con stock, agrupados por rubro; un producto no se repite) con su cantidad, cuánto toca por animal y, con costos, el estimado al costo promedio; total estimado y por animal; observaciones. "Agregar producto" hasta 30.
-- **Detalle del consumo por corral:** datos, tabla de productos (cantidad, por animal, costo, costo por animal, total) y botones "Repetir" (abre el formulario con el mismo corral y productos), "Corregir animales" (`PATCH`, con observaciones) y "Anular" (`DELETE`, el stock vuelve). Si un producto está mal: anular y registrar de nuevo.
+- **Consumo por corral:** corral (activos, con los animales de hoy), fecha (hoy por defecto), "Animales que comieron" (vacío = los que cuenta `GET /inventory/pen-consumptions/headcount`; muestre "El sistema cuenta N animales…" y "Ver los N animales" con su factor, p. ej. "0,163 de adulto"), líneas de productos (alimentos, medicamentos e insumos consumibles con stock, agrupados por rubro; un producto no se repite) con su cantidad, el promedio por animal y, con costos, el estimado al costo promedio; observaciones. "Agregar producto" hasta 30.
+  - **Cuadre:** si escriben **más** animales de los que cuenta el sistema, un recuadro pide elegir los que faltan con el buscador de animales (muestra dónde estaba cada uno; `addAnimalIds`). Si escriben **menos**, pide marcar los que ya no están y "Pasan a" (otro corral o sin corral; `removeAnimalIds`, `removedToLocationId`). No se registra hasta que cuadre. Sin `animals:move` se avisa que no se puede cambiar la cantidad. Tras guardar, invalide también ubicaciones, movimientos y animales.
+- **Detalle del consumo por corral:** datos (con "Cubre: del … al …"), tabla de productos (cantidad, promedio por animal, costo, costo promedio, total), **Reparto por animal** (animal con enlace a su ficha, días, "come" = puntos ÷ días, parte % y costo; si `allocatedShare` es 0, un aviso de que no se repartió) y botones "Repetir" (abre el formulario con el mismo corral y productos), "Observaciones" (`PATCH`) y "Anular" (`DELETE`, el stock vuelve). Si un producto está mal: anular y registrar de nuevo; si los animales no eran esos, corregir sus movimientos (el reparto se rehace solo).
+- **Consumo por edad:** diálogo con la tabla (`GET`/`PUT /inventory/pen-consumptions/age-factors`): desde el día de vida (con "Semana N", "N meses", "1 año"), factor y nota. Editable con `inventory:manage`; al guardar avise cuántos consumos se rehicieron.
+- **Pestaña Costos de la ficha** (`GET /animals/:id/costs`, con `inventory:read-costs`; no en externos): tarjetas de costo total (y días en la cabaña), compra, sanidad, alimento (con costo por día en corral) y costo por día; si se vendió, la ganancia o pérdida sobre lo gastado. Botón "Cargar/Corregir costo de compra" (`PUT /animals/:id/purchase-cost`, con `animals:set-price`, solo si `purchase.applies`). Alimento por mes con total, y el detalle por consumo (fecha, corral, período, días, come, parte, costo). Sanidad: registros con costo y cuántos no tienen. Invalide estos datos al mover animales o registrar consumos.
 - **Fórmula:**
   - Producto que se elabora: un artículo consumible ya creado, p. ej. «Balanceado engorde», en kg.
   - Nombre y cantidad base, en la unidad del producto (por defecto 100).
@@ -3455,7 +3479,7 @@ export interface InventoryBatch {
 | `inventory:read-costs` | Montos, columna de valor y pantalla Costos |
 | `inventory:manage` | Crear, editar, desactivar y eliminar artículos |
 | `inventory:purchase` (+ `read-costs`) | Registrar, corregir y eliminar compras |
-| `inventory:move` | Registrar y anular consumos, también los consumos por corral |
+| `inventory:move` | Registrar y anular consumos, también los consumos por corral (agregar o sacar animales del corral al registrar pide además `animals:move`) |
 | `inventory:adjust` | Registrar y anular ajustes y bajas; cambiar el estado y el responsable de herramientas y equipos |
 | `inventory:produce` | Elaborar (balanceado y otras mezclas), corregir sus observaciones y anular. Las fórmulas se crean y editan con `inventory:manage` |
 

@@ -25,6 +25,7 @@ import {
   DueInstallmentRow,
   IControlsRepository,
   JustificationRow,
+  NewbornProtocolCounts,
   QuarantineCohortRow,
   UpcomingBirthRow,
 } from '../../domain/notifications.repository.interface';
@@ -324,6 +325,31 @@ export class ControlsTypeormRepository implements IControlsRepository {
       createdBy: r.created_by,
       createdByName: r.created_by_name,
     }));
+  }
+
+  async newbornProtocolCounts(today: string): Promise<NewbornProtocolCounts> {
+    // Mismas reglas que la lista de pendientes del protocolo: crías vivas de la
+    // cabaña nacidas desde tracking_from, con algún producto activo sin resolver.
+    const [row] = await this.db.query<NewbornProtocolCounts[]>(
+      `WITH p AS (
+         SELECT a.id AS animal_id, a.birth_date + s.age_days AS due
+           FROM animals a
+          CROSS JOIN newborn_protocol_steps s
+           JOIN newborn_protocol_items it ON it.step_id = s.id AND it.is_active
+           LEFT JOIN newborn_protocol_applications ap ON ap.animal_id = a.id AND ap.item_id = it.id
+          WHERE a.deleted_at IS NULL AND a.status = 'ALIVE' AND NOT a.is_external
+            AND a.birth_date >= (SELECT tracking_from FROM newborn_protocol_settings WHERE id = 1)
+            AND s.is_active AND a.birth_date + s.age_days <= $1::date
+          GROUP BY a.id, a.birth_date, s.id, s.age_days
+         HAVING COUNT(*) FILTER (WHERE ap.id IS NULL) > 0)
+       SELECT COUNT(*) FILTER (WHERE due = $1::date)::int AS today,
+              COUNT(*) FILTER (WHERE due < $1::date)::int AS overdue,
+              COUNT(*) FILTER (WHERE due = $1::date - 1)::int AS "newlyOverdue",
+              COUNT(DISTINCT animal_id)::int AS animals
+         FROM p`,
+      [today],
+    );
+    return row;
   }
 
   async countHerd(): Promise<number> {

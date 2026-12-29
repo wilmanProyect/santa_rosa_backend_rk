@@ -327,6 +327,8 @@ export interface MovementData {
   penConsumptionId?: string | null;
   /** Elaboración a la que salió el insumo (`PRODUCTION`). */
   productionId?: string | null;
+  /** Registro sanitario cuya dosis se descontó (consumo). */
+  healthRecordId?: string | null;
 }
 
 export interface MovementRow {
@@ -351,6 +353,8 @@ export interface MovementRow {
   penConsumptionId: string | null;
   /** Elaboración: la del insumo que salió (`PRODUCTION`) o la que dio el lote (`PRODUCED`). */
   productionId: string | null;
+  /** Aplicación sanitaria cuya dosis se descontó: se anula borrando el registro sanitario. */
+  healthRecordId: string | null;
   supplier: string | null;
   documentNumber: string | null;
   currency: Currency | null;
@@ -652,6 +656,32 @@ export class InventoryRepository {
     return rows[0] ?? null;
   }
 
+  /** El medicamento del inventario ligado a un producto del catálogo veterinario. */
+  async findItemByProduct(
+    productId: string,
+    q: Runner = this.db,
+  ): Promise<{ id: string; name: string; isActive: boolean } | null> {
+    const rows = await q.query<
+      { id: string; name: string; isActive: boolean }[]
+    >(
+      `SELECT id, name, is_active AS "isActive" FROM inventory_items
+        WHERE veterinary_product_id = $1 AND deleted_at IS NULL`,
+      [productId],
+    );
+    return rows[0] ?? null;
+  }
+
+  async findItemUnit(
+    itemId: string,
+    q: Runner = this.db,
+  ): Promise<InventoryUnit> {
+    const [row] = await q.query<{ unit: InventoryUnit }[]>(
+      `SELECT unit FROM inventory_items WHERE id = $1`,
+      [itemId],
+    );
+    return row.unit;
+  }
+
   /**
    * Bloquea los lotes del artículo hasta el fin de la transacción: dos salidas
    * a la vez no pueden gastar el mismo saldo.
@@ -895,8 +925,8 @@ export class InventoryRepository {
       await tx.query(
         `INSERT INTO inventory_movements (id, operation_id, item_id, batch_id, type, quantity, date,
                                           reason, notes, location_id, group_id, pen_consumption_id,
-                                          production_id, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
+                                          production_id, health_record_id, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15)`,
         [
           new UUID().getValue(),
           m.operationId,
@@ -911,6 +941,7 @@ export class InventoryRepository {
           m.groupId,
           m.penConsumptionId ?? null,
           m.productionId ?? null,
+          m.healthRecordId ?? null,
           actorId,
         ],
       );
@@ -930,11 +961,13 @@ export class InventoryRepository {
       quantity: number;
       penConsumptionId: string | null;
       productionId: string | null;
+      healthRecordId: string | null;
     }[]
   > {
     return tx.query(
       `SELECT m.id, m.item_id AS "itemId", m.batch_id AS "batchId", m.type, m.quantity::float8 AS quantity,
-              m.pen_consumption_id AS "penConsumptionId", m.production_id AS "productionId"
+              m.pen_consumption_id AS "penConsumptionId", m.production_id AS "productionId",
+              m.health_record_id AS "healthRecordId"
          FROM inventory_movements m
         WHERE m.operation_id = (SELECT operation_id FROM inventory_movements WHERE id = $1)`,
       [movementId],
@@ -969,7 +1002,7 @@ export class InventoryRepository {
                b.received_on AS date,
                b.item_id, b.id AS batch_id, b.quantity, NULL::varchar AS reason, b.notes,
                NULL::uuid AS location_id, NULL::uuid AS group_id, NULL::uuid AS pen_consumption_id,
-               pr.id AS production_id, b.supplier, b.document_number,
+               pr.id AS production_id, NULL::uuid AS health_record_id, b.supplier, b.document_number,
                b.currency, b.unit_price, b.exchange_rate, b.purchase_quantity, b.purchase_unit,
                b.kg_per_unit, b.total_price, b.total_cost, b.proof_id IS NOT NULL AS has_proof,
                b.created_at, b.created_by
@@ -978,7 +1011,7 @@ export class InventoryRepository {
         UNION ALL
         SELECT m.id, m.operation_id, m.type, m.date, m.item_id, m.batch_id, m.quantity, m.reason,
                m.notes, m.location_id, m.group_id, m.pen_consumption_id, m.production_id,
-               NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+               m.health_record_id, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                NULL, NULL, NULL, false, m.created_at, m.created_by
           FROM inventory_movements m
       ) x
@@ -1001,7 +1034,8 @@ export class InventoryRepository {
               x.reason, x.notes,
               CASE WHEN l.id IS NOT NULL THEN json_build_object('id', l.id, 'name', l.name) END AS location,
               CASE WHEN g.id IS NOT NULL THEN json_build_object('id', g.id, 'name', g.name) END AS "group",
-              x.pen_consumption_id AS "penConsumptionId", x.production_id AS "productionId", x.supplier, x.document_number AS "documentNumber", x.currency,
+              x.pen_consumption_id AS "penConsumptionId", x.production_id AS "productionId",
+              x.health_record_id AS "healthRecordId", x.supplier, x.document_number AS "documentNumber", x.currency,
               x.unit_price::float8 AS "unitPrice", x.exchange_rate::float8 AS "exchangeRate",
               x.purchase_quantity::float8 AS "purchaseQuantity", x.purchase_unit AS "purchaseUnit",
               x.kg_per_unit::float8 AS "kgPerUnit", x.total_price::float8 AS "totalPrice",

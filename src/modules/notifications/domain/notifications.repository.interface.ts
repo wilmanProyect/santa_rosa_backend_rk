@@ -117,6 +117,16 @@ export interface ControlCounts {
   newlyOverdue: number;
 }
 
+/** Pasos del protocolo de recién nacidos sin resolver (cría × paso). */
+export interface NewbornProtocolCounts {
+  today: number;
+  overdue: number;
+  /** Se atrasaron hoy (tocaban ayer). */
+  newlyOverdue: number;
+  /** Crías con algo pendiente (hoy o atrasado). */
+  animals: number;
+}
+
 export interface UpcomingBirthRow {
   serviceId: string;
   expectedBirthDate: string;
@@ -202,6 +212,8 @@ export interface IControlsRepository {
   applyLateFees(today: string): Promise<number>;
   /** Cuotas con saldo pendiente que vencen hasta `until` (incluye vencidas). */
   installmentsDue(today: string, until: string): Promise<DueInstallmentRow[]>;
+  /** Pasos del protocolo de recién nacidos de hoy y atrasados. */
+  newbornProtocolCounts(today: string): Promise<NewbornProtocolCounts>;
 }
 
 export const CONTROLS_REPOSITORY = Symbol('IControlsRepository');

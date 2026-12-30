@@ -33,6 +33,9 @@ import {
   toCents,
 } from '../../domain/sale-rules';
 import { amountInWords } from '../../domain/amount-in-words';
+import type { PaymentGood } from '../persistence/sale.repository';
+import { PURCHASE_UNIT_LABEL } from '@modules/inventory/domain/inventory-rules';
+import type { PurchaseUnit } from '@modules/inventory/domain/inventory.enums';
 import {
   CustomerDocumentType,
   InstallmentStatus,
@@ -299,8 +302,15 @@ function writeReceipt(doc: Doc, data: ReceiptData): void {
     ],
     [
       'Forma de pago:',
-      `${PAYMENT_METHOD_LABEL[payment.method]}${payment.reference ? ` (${payment.reference})` : ''}`,
-      14,
+      payment.goods
+        ? `${PAYMENT_METHOD_LABEL[payment.method]}: ${payment.goods
+            .map(
+              (g) =>
+                `${goodQuantity(g)} de ${g.name} (${formatMoney(g.value, payment.currency)})`,
+            )
+            .join('; ')}`
+        : `${PAYMENT_METHOD_LABEL[payment.method]}${payment.reference ? ` (${payment.reference})` : ''}`,
+      payment.goods ? 28 : 14,
     ],
   ];
   let y = 104;
@@ -697,6 +707,14 @@ function text(
 }
 
 const receiptNumber = (n: number) => String(n).padStart(5, '0');
+
+/** Cantidad de un bien en especie como se entregó: «20 qq», «5 ha», «10 bolsas de 40 kg». */
+function goodQuantity(good: PaymentGood): string {
+  const decimal = (n: number) => String(n).replace('.', ',');
+  const unit =
+    PURCHASE_UNIT_LABEL[good.purchaseUnit as PurchaseUnit] ?? good.purchaseUnit;
+  return `${decimal(good.purchaseQuantity)} ${unit}${good.kgPerUnit ? ` de ${decimal(good.kgPerUnit)} kg` : ''}`;
+}
 const formatDate = (date: string) => date.split('-').reverse().join('/');
 const formatNumber = (n: number) =>
   n.toLocaleString('es-BO', { maximumFractionDigits: 2 });

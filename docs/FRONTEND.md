@@ -3008,9 +3008,10 @@ export interface SalePayment {
   exchangeRate: number | null; // null: se pagó en la moneda de la venta
   appliedAmount?: number; // lo descontado del saldo, en la moneda de la venta
   discount?: number; // descuento hecho en este pago, en la moneda de la venta
-  method: PaymentMethod;
+  method: PaymentMethod; // ... | 'IN_KIND' (en especie)
   reference: string | null;
   notes: string | null;
+  goods: PaymentGood[] | null; // pago en especie: lo entregado (se conserva aunque se anule)
   proof: { fileName: string; mimeType: string; sizeBytes: number } | null;
   voidedAt: string | null;
   voidReason: string | null;
@@ -3101,6 +3102,7 @@ export interface CreateSaleInput {
   discount?: number;
   notes?: string | null;
   payment?: PaymentInput; // obligatorio con paymentPlan (pago inicial)
+  dueOn?: DateOnly | null; // fecha prevista de pago (opcional): sin plan de pagos y si no queda pagada
   commission?: Commission; // sales:commissions
   paymentPlan?: PaymentPlanInput;
   returnTerms?: { days: number; penaltyPercent: number };
@@ -3176,6 +3178,7 @@ Las etiquetas están en la [sección 5](#5-etiquetas-de-los-valores-fijos).
 - **Anular pago** (si `canVoid`): pide el motivo. El pago sigue en la lista, tachado, con su motivo.
 - **Anular venta** (`sales:cancel`, si `canModify`): pide el motivo y confirma "Los animales vuelven al inventario". Si tiene pagos vigentes o la comisión pagada, la API responde `409`: explique qué anular primero.
 - **Editar:** notas y plazo de devolución, si `canModify`.
+- **Fecha prevista de pago** (venta sin plan de pagos, con saldo): en «Condición», "Fecha prevista de pago: 19 ene de 2027" o "Sin fecha prevista de pago", con "Indicar fecha" / "Cambiar" (`sales:collect`). `PATCH /sales/:id` con solo `{ dueOn }` (`null` la quita): no rige la regla de los 20 minutos. Vencida y con saldo, la venta sale como vencida.
 - **Cuotas, devoluciones y devolución de dinero:** ver [23.8](#238-vendedores-con-usuario-crédito-comprobantes-y-devoluciones).
 - Una venta anulada muestra "Anulada" con su motivo, sin botones.
 
@@ -3247,6 +3250,15 @@ Reglas completas en [API.md › Comercialización](API.md#comercialización).
 
 **Descuento en el pago.** Campo opcional "Descuento" en Registrar pago. Muestre "Saldo después del pago = saldo − monto − descuento". Sale en el recibo.
 
+**Pago en especie** (`method: 'IN_KIND'`, ver [API.md › Pago en especie](API.md#pago-en-especie)). En Registrar pago y en el pago de Nueva venta (no en "Devolver dinero"):
+
+1. "Lo que entrega el cliente": una fila por bien. Buscar el artículo en el inventario (`GET /inventory/items?search=&status=ACTIVE`) o "Crear «nombre» como artículo nuevo" (rubro, unidad, tipo de insumo o categoría del medicamento, según el rubro). Terrenos y vehículos van en **Otros bienes** (`OTHER`; terrenos en hectáreas, `HA`).
+2. Por bien: cantidad y medida (en alimentos, quintal, tonelada, bolsa… con "Entran N kg al inventario"), **valor acordado**, vencimiento (en lo que se consume; obligatorio en medicamentos), estado (en durables) y detalle.
+3. **El monto no se escribe:** es la suma de los valores ("Valor del pago: Bs 34.000,00"). No lleva referencia ni comprobante. No puede pasar del saldo.
+4. En la ficha, el pago dice "En especie" con la lista de lo entregado ("2 t de Sorgo · Bs 4.000,00"). En el inventario, el ingreso dice "Pago de la venta N.º X" (enlace a la venta) y no se corrige ni elimina: se anula el pago (`400` si de ese ingreso ya hay consumos o ajustes).
+
+**Paga después o una parte.** En Nueva venta, con «Paga después» o «Paga una parte» (sin plan de pagos), campo opcional **"Fecha prevista de pago"** (no antes de la venta). Con «Paga una parte» en especie, el monto sale de los bienes y se muestra "Saldo después de los bienes".
+
 **Venta a crédito (plan de pagos).** En Nueva venta, la opción de pago "A crédito":
 
 | Campo | Notas |
@@ -3285,7 +3297,7 @@ Reglas completas en [API.md › Comercialización](API.md#comercialización).
 
 ## 24. Módulo: Inventario
 
-Existencias y costo de alimentos, medicamentos veterinarios, insumos veterinarios, herramientas y equipos. Detalle en [API.md](API.md#inventario).
+Existencias y costo de alimentos, medicamentos veterinarios, insumos veterinarios, herramientas, equipos y otros bienes. Detalle en [API.md](API.md#inventario).
 
 ### 24.1 Conceptos
 
@@ -3295,6 +3307,7 @@ Existencias y costo de alimentos, medicamentos veterinarios, insumos veterinario
 - **Lo que se consume:** alimentos, medicamentos y los insumos veterinarios **consumibles** (`supplyType: CONSUMABLE`). Herramientas, equipos y los insumos veterinarios que no son consumibles no se consumen ni vencen: no muestre "Registrar consumo" ni "Vencido", ni el campo de vencimiento en sus compras.
 - **Consumo por corral:** varios productos dados a un corral en una fecha; cada uno es un consumo normal. Su costo **se reparte entre los animales** que estuvieron en el corral en el período, según los días y su **consumo por edad** (adulto = 1; una cría de 6 semanas, 0,163). Al registrar, los animales del corral tienen que coincidir con los que comieron: si no, se eligen los que faltan (entran al corral) o se marcan los que ya no están (salen).
 - **Costo por animal:** compra + sanidad + alimento, en la pestaña **Costos** de la ficha.
+- **Otros bienes** (`OTHER`, página `/inventario/otros-bienes`): terrenos (unidad `HA`, hectáreas), vehículos y demás bienes, p. ej. recibidos como pago en especie. Se tratan como herramientas y equipos, sin revisión por defecto. Los ingresos con `salePayment` vienen de un pago: muestre "Pago de la venta N.º X" y oculte corregir y eliminar; en el historial, "Pago en especie de {cliente}: venta N.º X, recibo N.º Y".
 - **Herramientas y equipos** (también los insumos veterinarios no consumibles): el artículo lleva **uso** (`purpose`, para qué se utiliza) y marca y modelo (`description`); cada **ingreso** (compra) lleva fecha de ingreso, costo, n.º de serie, cantidad, **estado** (`condition`, obligatorio) y **responsable** (`responsible`). El estado y el responsable se cambian sin tocar la compra con `PATCH /inventory/batches/:id/custody` (`inventory:adjust`).
 - **Fotos:** todo artículo puede tener hasta 10, una principal. En herramientas, equipos e insumos veterinarios no consumibles son **obligatorias antes del primer ingreso**: deshabilite "Registrar ingreso" y muestre "Falta la foto" mientras `photos === 0`. Subir, cambiar y borrar: `inventory:manage` o `inventory:adjust`.
 - **Revisión periódica** (los mismos durables): cada `reviewIntervalMonths` meses (por defecto 6; vacío = sin revisión) se revisa cada ingreso con saldo. La revisión registra fecha, estado encontrado, responsable, observaciones y una foto opcional, y **actualiza el estado** del ingreso. Avise las vencidas y las próximas (15 días).
@@ -3420,7 +3433,7 @@ export interface InventoryBatch {
 
 | Pantalla | Endpoint | Qué mostrar |
 | --- | --- | --- |
-| **Inventario** | `GET /inventory/summary`, `GET /inventory/items` | Tarjetas por rubro (artículos, valor del stock, avisos). Avisos: bajo el mínimo, por vencer, vencidos con saldo. Tabla: nombre, rubro, stock con su unidad, mínimo, valor, próximo vencimiento, etiquetas "Bajo mínimo", "Por vencer", "Vencido". Filtros: rubro (pestañas: Todos, Alimentos, Medicamentos veterinarios, Insumos veterinarios, Herramientas, Equipos), texto (también busca el principio activo), estado, aviso; en medicamentos, la categoría (`productCategory`); en insumos veterinarios, el tipo (`supplyType`); en herramientas, equipos e insumos veterinarios, el estado de las unidades (`condition`). En medicamentos muestre categoría, tipo y principio activo bajo el nombre; en herramientas y equipos, el uso, las unidades por estado y los responsables. Botón "Nuevo artículo". |
+| **Inventario** | `GET /inventory/summary`, `GET /inventory/items` | Tarjetas por rubro (artículos, valor del stock, avisos). Avisos: bajo el mínimo, por vencer, vencidos con saldo. Tabla: nombre, rubro, stock con su unidad, mínimo, valor, próximo vencimiento, etiquetas "Bajo mínimo", "Por vencer", "Vencido". Cada rubro es un inventario aparte, con su ítem en el grupo **Inventario** del menú lateral: "Todo el inventario" (`/inventario`, con las tarjetas y los avisos), "Alimentos" (`/inventario/alimentos`), "Medicamentos veterinarios" (`/inventario/medicamentos`), "Insumos veterinarios" (`/inventario/insumos-veterinarios`), "Herramientas" (`/inventario/herramientas`) y "Equipos" (`/inventario/equipos`). La página de un rubro lleva su nombre como título, envía `category` fijo y no muestra las tarjetas ni los avisos; la ficha de un artículo vuelve a la página de su rubro. Filtros: texto (también busca el principio activo), estado, aviso; en medicamentos, la categoría (`productCategory`); en insumos veterinarios, el tipo (`supplyType`); en herramientas, equipos e insumos veterinarios, el estado de las unidades (`condition`). En medicamentos muestre categoría, tipo y principio activo bajo el nombre; en herramientas y equipos, el uso, las unidades por estado y los responsables. Botón "Nuevo artículo". |
 | **Ficha del artículo** | `GET /inventory/items/:id` | Datos, stock, valor y costo promedio; en medicamentos, la ficha del medicamento (tipo, categoría, principio activo y concentración, laboratorio, presentación, vía y dosis, retiro de carne y leche, especies, receta, refrigeración); en insumos veterinarios, su tipo; en herramientas y equipos, marca y modelo, uso, unidades por estado y responsables, y la tabla se llama **Ingresos** (fecha de ingreso, n.º de serie, saldo, costo, estado con su responsable y el botón "Estado y responsable"); tabla de compras con saldo, vencimiento y estado; historial (`GET /inventory/movements?itemId=`). Botones: Registrar compra, Registrar consumo, Ajuste o baja, Editar, Desactivar. |
 | **Movimientos** | `GET /inventory/movements` | Historial general con filtros de rubro, tipo y período. Anular (con confirmación: si se repartió entre lotes se anula todo). Los consumos con `penConsumptionId` dicen "Consumo por corral: …" y no se anulan sueltos. Lo mismo las filas con `productionId`: "Salida a elaboración" (`PRODUCTION`) y "Elaboración" (`PRODUCED`, con el detalle "Elaboración propia"). Los consumos con `healthRecordId` son dosis del protocolo de crías: dicen "Aplicación sanitaria" y no tienen "Anular" (se anulan borrando el registro sanitario). |
 | **Por corral** | `GET /inventory/pen-consumptions` | Pestaña del inventario. Filtros: corral y período. Tarjetas con `totals` (registros, costo total y, con un corral elegido, el promedio acumulado por animal). Tabla: fecha y corral, animales ("contados N" si se cuadró), productos (con la etiqueta "Sin repartir" si `allocatedShare` es 0), costo y promedio por animal. Al hacer clic, el detalle. Botones "Consumo por edad" (la tabla de factores; editable con `inventory:manage`) y "Registrar consumo por corral" (`inventory:move`). |

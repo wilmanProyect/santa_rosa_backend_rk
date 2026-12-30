@@ -15,7 +15,8 @@ import {
   WHOLE_UNITS,
 } from './inventory.enums';
 
-const { FEED, MEDICINE, VET_SUPPLY, TOOL, EQUIPMENT } = InventoryCategory;
+const { FEED, MEDICINE, VET_SUPPLY, TOOL, EQUIPMENT, OTHER } =
+  InventoryCategory;
 
 /** Rubros que se consumen; herramientas y equipos solo se dan de baja. */
 export const CONSUMABLE: ReadonlySet<InventoryCategory> = new Set([
@@ -58,6 +59,7 @@ export const CATEGORY_LABEL: Record<InventoryCategory, string> = {
   [VET_SUPPLY]: 'insumos veterinarios',
   [TOOL]: 'herramientas',
   [EQUIPMENT]: 'equipos',
+  [OTHER]: 'otros bienes',
 };
 
 /** Sujeto de los mensajes de artículos que no se consumen. */
@@ -72,6 +74,7 @@ function durableNoun(
       return 'Los instrumentos veterinarios';
     return 'Los accesorios veterinarios';
   }
+  if (category === OTHER) return 'Los otros bienes';
   return category === EQUIPMENT ? 'Los equipos' : 'Las herramientas';
 }
 
@@ -209,6 +212,7 @@ export const UNIT_LABEL: Record<InventoryUnit, string> = {
   TABLET: 'comp.',
   BAG: 'bolsas',
   BALE: 'fardos',
+  HA: 'ha',
 };
 
 export const PURCHASE_UNIT_LABEL: Record<PurchaseUnit, string> = {

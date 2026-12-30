@@ -53,7 +53,36 @@ export interface PaymentData extends PaymentMoney {
   /** En la moneda de la venta (solo en pagos). */
   discount: number;
   proofId: string | null;
+  /** Lo entregado en un pago en especie (copia para el recibo). */
+  goods: PaymentGood[] | null;
 }
+
+/** Bien entregado en un pago en especie, como quedó en el pago. */
+export interface PaymentGood {
+  name: string;
+  category: string;
+  purchaseQuantity: number;
+  purchaseUnit: string;
+  kgPerUnit: number | null;
+  /** En la unidad del artículo (los alimentos, en kg). */
+  quantity: number;
+  unit: string;
+  /** En la moneda del pago. */
+  value: number;
+}
+
+/** Pago recién guardado, para lo que se registra con él (los bienes de un pago en especie). */
+export interface SavedPayment {
+  paymentId: string;
+  saleNumber: number;
+  receiptNumber: number;
+}
+
+/** Se ejecuta dentro de la transacción del pago, después de guardarlo. */
+export type PaymentHook = (
+  manager: EntityManager,
+  saved: SavedPayment,
+) => Promise<void>;
 
 export interface LineCommission {
   type: CommissionType;
@@ -94,6 +123,8 @@ export interface SaleData {
     installments: InstallmentInput[];
   } | null;
   returnTerms: { days: number; penaltyPercent: number } | null;
+  /** Fecha prevista de pago del saldo (sin crédito). */
+  dueOn: string | null;
 }
 
 export interface ReturnData {
@@ -252,7 +283,8 @@ export class SaleRepository {
               CASE WHEN pp.id IS NOT NULL THEN json_build_object(
                 'fileName', pp.file_name, 'mimeType', pp.mime_type, 'sizeBytes', pp.size_bytes) END AS proof,
               sp.voided_at AS "voidedAt", sp.void_reason AS "voidReason",
-              sp.created_at AS "createdAt", sp.created_by AS "createdBy"
+              sp.created_at AS "createdAt", sp.created_by AS "createdBy",
+              sp.goods
          FROM sale_payments sp LEFT JOIN payment_proofs pp ON pp.id = sp.proof_id
         WHERE sp.sale_id = $1 ORDER BY sp.receipt_number`,
       [saleId],
@@ -447,6 +479,7 @@ export class SaleRepository {
     data: SaleData,
     today: string,
     actorId: string,
+    onPayment?: PaymentHook,
   ): Promise<string> {
     const saleId = new UUID().getValue();
     const animalIds = data.lines.map((l) => l.animal.getId());
@@ -477,7 +510,7 @@ export class SaleRepository {
           data.customerId,
           data.seller?.id ?? null,
           data.soldOn,
-          installments.at(-1)?.dueOn ?? null,
+          installments.at(-1)?.dueOn ?? data.dueOn,
           data.discount,
           data.notes,
           data.seller?.commissionType ?? null,
@@ -526,7 +559,17 @@ export class SaleRepository {
         );
       }
       if (data.payment) {
-        await insertPayment(manager, saleId, data.payment, actorId);
+        const saved = await insertPayment(
+          manager,
+          saleId,
+          data.payment,
+          actorId,
+        );
+        await onPayment?.(manager, {
+          paymentId: saved.id,
+          saleNumber: number,
+          receiptNumber: saved.number,
+        });
       }
       await manager.query(
         `UPDATE sale_offers
@@ -554,11 +597,14 @@ export class SaleRepository {
     data: {
       notes: string | null;
       returnTerms: { days: number; penaltyPercent: number } | null;
+      /** Solo sin crédito (en crédito la fija la última cuota). */
+      dueOn?: string | null;
     },
     actorId: string,
   ): Promise<void> {
     await this.db.query(
       `UPDATE sales SET notes = $2, return_days = $3, return_penalty_percent = $4,
+                        due_on = CASE WHEN $6::boolean AND NOT is_credit THEN $7::date ELSE due_on END,
                         updated_by = $5, updated_at = now() WHERE id = $1`,
       [
         id,
@@ -566,6 +612,8 @@ export class SaleRepository {
         data.returnTerms?.days ?? null,
         data.returnTerms?.penaltyPercent ?? null,
         actorId,
+        data.dueOn !== undefined,
+        data.dueOn ?? null,
       ],
     );
   }
@@ -618,6 +666,7 @@ export class SaleRepository {
     payment: PaymentData,
     today: string,
     actorId: string,
+    onPayment?: PaymentHook,
   ): Promise<string> {
     return this.db.transaction(async (manager) => {
       await this.lockSale(manager, saleId);
@@ -628,7 +677,18 @@ export class SaleRepository {
         payment.kind === PaymentKind.REFUND
           ? settleRefund(payment, sale.currency, -balance)
           : settlePayment(payment, sale.currency, balance, payment.discount);
-      return insertPayment(manager, saleId, { ...payment, applied }, actorId);
+      const saved = await insertPayment(
+        manager,
+        saleId,
+        { ...payment, applied },
+        actorId,
+      );
+      await onPayment?.(manager, {
+        paymentId: saved.id,
+        saleNumber: sale.number,
+        receiptNumber: saved.number,
+      });
+      return saved.id;
     });
   }
 
@@ -729,11 +789,13 @@ export class SaleRepository {
     );
   }
 
+  /** `onVoid` corre en la misma transacción (saca del inventario los bienes de un pago en especie). */
   async voidPayment(
     saleId: string,
     paymentId: string,
     reason: string,
     actorId: string,
+    onVoid?: (manager: EntityManager) => Promise<void>,
   ): Promise<void> {
     await this.db.transaction(async (manager) => {
       await this.lockSale(manager, saleId);
@@ -744,6 +806,7 @@ export class SaleRepository {
       if (!payment) throw new NotFoundException('Pago no encontrado');
       if (payment.voided)
         throw new ConflictException('El pago ya está anulado');
+      await onVoid?.(manager);
       await manager.query(
         `UPDATE sale_payments SET voided_at = now(), voided_by = $3, void_reason = $2,
                                   updated_by = $3, updated_at = now()
@@ -908,7 +971,7 @@ async function insertPayment(
   saleId: string,
   payment: PaymentData & { applied: number },
   actorId: string,
-): Promise<string> {
+): Promise<{ id: string; number: number }> {
   const id = new UUID().getValue();
   const number = await nextNumber(manager, 'sale_payments', 'receipt_number');
   if (payment.proofId) {
@@ -925,8 +988,8 @@ async function insertPayment(
   await manager.query(
     `INSERT INTO sale_payments (id, receipt_number, sale_id, paid_on, amount, method, reference, notes,
                                 created_by, updated_by, currency, exchange_rate, applied_amount,
-                                kind, discount, proof_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, $13, $14, $15)`,
+                                kind, discount, proof_id, goods)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, $13, $14, $15, $16)`,
     [
       id,
       number,
@@ -943,9 +1006,10 @@ async function insertPayment(
       payment.kind,
       payment.discount,
       payment.proofId,
+      payment.goods === null ? null : JSON.stringify(payment.goods),
     ],
   );
-  return id;
+  return { id, number };
 }
 
 /**

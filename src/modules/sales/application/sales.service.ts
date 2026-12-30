@@ -61,6 +61,7 @@ import {
 import {
   LineCommission,
   PaymentData,
+  PaymentHook,
   SaleRepository,
 } from '../infrastructure/persistence/sale.repository';
 import {
@@ -68,6 +69,10 @@ import {
   SalesPdfRenderer,
   StatementBlock,
 } from '../infrastructure/pdf/sales-pdf.renderer';
+import {
+  InventoryService,
+  PreparedGood,
+} from '@modules/inventory/application/inventory.service';
 import { CustomersService, cleanText } from './customers.service';
 import { OffersService, canSeeAmounts } from './offers.service';
 import type { CommissionDto } from './dtos/commission.dto';
@@ -131,6 +136,7 @@ export class SalesService {
     private readonly rates: ExchangeRatesService,
     private readonly pdf: SalesPdfRenderer,
     private readonly config: ConfigService,
+    private readonly inventory: InventoryService,
     @Inject(FILE_STORAGE) private readonly files: IFileStorage,
   ) {}
 
@@ -183,6 +189,12 @@ export class SalesService {
       payments: payments.map(
         ({ amount, appliedAmount, discount, createdBy, ...payment }) => ({
           ...payment,
+          // Sin permiso para ver montos, los bienes van sin su valor.
+          goods:
+            payment.goods &&
+            (amounts
+              ? payment.goods
+              : payment.goods.map((good) => ({ ...good, value: undefined }))),
           ...(amounts ? { amount, appliedAmount, discount } : {}),
           canVoid:
             !cancelled &&
@@ -371,6 +383,17 @@ export class SalesService {
     if (plan && !dto.payment) {
       throw new DomainError('Una venta a crédito necesita un pago inicial');
     }
+    const dueOn = dto.dueOn ?? null;
+    if (dueOn && plan) {
+      throw new DomainError(
+        'Una venta a crédito no lleva fecha prevista de pago: las fechas son las de sus cuotas',
+      );
+    }
+    if (dueOn && dueOn < soldOn) {
+      throw new DomainError(
+        'La fecha prevista de pago no puede ser anterior a la venta',
+      );
+    }
 
     const sellerId = await this.resolveSeller(actor, dto.sellerId ?? null);
     const customer = await this.customers.get(dto.customerId);
@@ -410,11 +433,26 @@ export class SalesService {
     const { total } = saleTotals(prices, discount);
     const sale = { currency, isCredit: !!plan, exchangeRate };
     const payment = dto.payment
-      ? await this.paymentData(actor, dto.payment, sale, PaymentKind.PAYMENT)
+      ? await this.paymentData(
+          actor,
+          dto.payment,
+          sale,
+          PaymentKind.PAYMENT,
+          customer.name,
+        )
       : null;
     const applied = payment
       ? settlePayment(payment, currency, total, payment.discount)
       : 0;
+    if (
+      dueOn &&
+      payment &&
+      toCents(applied) + toCents(payment.discount) >= toCents(total)
+    ) {
+      throw new DomainError(
+        'La venta queda pagada: no lleva fecha prevista de pago',
+      );
+    }
 
     let credit = null;
     if (plan) {
@@ -485,9 +523,11 @@ export class SalesService {
         payment: payment && { ...payment, applied },
         credit,
         returnTerms: dto.returnTerms ?? null,
+        dueOn,
       },
       today(),
       actor.id,
+      this.goodsHook(payment?.prepared ?? null, actor.id),
     );
     return { sale: await this.get(actor, id), warnings };
   }
@@ -499,10 +539,37 @@ export class SalesService {
     dto: UpdateSaleDto,
   ): Promise<SaleDetailView> {
     const sale = await this.find(actor, id);
-    this.assertCanModify(actor, sale, 'la venta');
+    // La fecha prevista de pago sola la cambia quien cobra, en cualquier momento (al vender
+    // muchas veces no está definida); lo demás, dentro del plazo para editar.
+    const onlyDueOn =
+      dto.dueOn !== undefined &&
+      dto.notes === undefined &&
+      dto.returnTerms === undefined;
+    if (onlyDueOn) {
+      if (!can(actor, PERMISSIONS.SALES_COLLECT)) {
+        throw new ForbiddenException(
+          `Cambiar la fecha prevista de pago requiere el permiso ${PERMISSIONS.SALES_COLLECT}`,
+        );
+      }
+    } else {
+      this.assertCanModify(actor, sale, 'la venta');
+    }
+    if (dto.dueOn !== undefined && dto.dueOn !== null) {
+      if (sale.isCredit) {
+        throw new DomainError(
+          'Una venta a crédito no lleva fecha prevista de pago: las fechas son las de sus cuotas',
+        );
+      }
+      if (dto.dueOn < sale.soldOn) {
+        throw new DomainError(
+          'La fecha prevista de pago no puede ser anterior a la venta',
+        );
+      }
+    }
     await this.repository.update(
       id,
       {
+        dueOn: sale.isCredit ? undefined : dto.dueOn,
         notes: dto.notes === undefined ? sale.notes : cleanText(dto.notes),
         returnTerms:
           dto.returnTerms === undefined
@@ -629,8 +696,15 @@ export class SalesService {
       dto,
       sale,
       PaymentKind.PAYMENT,
+      sale.customer.name,
     );
-    await this.repository.addPayment(saleId, payment, today(), actor.id);
+    await this.repository.addPayment(
+      saleId,
+      payment,
+      today(),
+      actor.id,
+      this.goodsHook(payment.prepared, actor.id),
+    );
     return this.get(actor, saleId);
   }
 
@@ -646,6 +720,7 @@ export class SalesService {
       dto,
       sale,
       PaymentKind.REFUND,
+      sale.customer.name,
     );
     await this.repository.addPayment(saleId, payment, today(), actor.id);
     return this.get(actor, saleId);
@@ -665,7 +740,16 @@ export class SalesService {
     );
     if (!payment) throw new NotFoundException('Pago no encontrado');
     this.assertCanModify(actor, payment, 'el pago');
-    await this.repository.voidPayment(saleId, paymentId, clean, actor.id);
+    // Lo recibido en especie sale del inventario junto con el pago.
+    await this.repository.voidPayment(
+      saleId,
+      paymentId,
+      clean,
+      actor.id,
+      payment.method === PaymentMethod.IN_KIND
+        ? (manager) => this.inventory.removePaymentGoods(manager, paymentId)
+        : undefined,
+    );
     return this.get(actor, saleId);
   }
 
@@ -967,7 +1051,8 @@ export class SalesService {
       exchangeRate: number | null;
     },
     kind: PaymentKind,
-  ): Promise<PaymentData> {
+    customerName: string,
+  ): Promise<PaymentData & { prepared: PreparedGood[] | null }> {
     const paidOn = dto.paidOn ?? today();
     assertNotFuture(paidOn, 'La fecha del pago');
     const currency = dto.currency ?? sale.currency;
@@ -997,7 +1082,49 @@ export class SalesService {
         throw new ForbiddenException('El comprobante lo subió otro usuario');
       }
     }
+    const goods = (dto as CreatePaymentDto).goods;
+    let prepared: PreparedGood[] | null = null;
+    if (dto.method === PaymentMethod.IN_KIND) {
+      if (kind === PaymentKind.REFUND) {
+        throw new DomainError(
+          'La devolución de dinero no puede ser en especie: elija efectivo, transferencia, QR o cheque',
+        );
+      }
+      if (!goods?.length) {
+        throw new DomainError(
+          'Indique los productos o bienes que entrega el cliente',
+        );
+      }
+      const sum = sumAmounts(goods.map((g) => g.value));
+      if (toCents(sum) !== toCents(dto.amount)) {
+        throw new DomainError(
+          `El pago en especie vale la suma de sus bienes (${formatMoney(sum, currency)}), no ${formatMoney(dto.amount, currency)}`,
+        );
+      }
+      prepared = await this.inventory.preparePaymentGoods(actor, goods, {
+        paidOn,
+        currency,
+        supplier: customerName,
+        documentNumber: null,
+      });
+    } else if (goods?.length) {
+      throw new DomainError(
+        'Los productos o bienes se indican solo en el pago en especie',
+      );
+    }
     return {
+      prepared,
+      goods:
+        prepared?.map((g) => ({
+          name: g.name,
+          category: g.category,
+          purchaseQuantity: g.batch.purchaseQuantity,
+          purchaseUnit: g.batch.purchaseUnit,
+          kgPerUnit: g.batch.kgPerUnit,
+          quantity: g.batch.quantity,
+          unit: g.unit,
+          value: g.batch.totalPrice,
+        })) ?? null,
       kind,
       paidOn,
       amount: dto.amount,
@@ -1012,6 +1139,27 @@ export class SalesService {
           : 0,
       proofId: dto.proofId ?? null,
     };
+  }
+
+  /** Da de alta en el inventario los bienes de un pago en especie, en su transacción. */
+  private goodsHook(
+    prepared: PreparedGood[] | null,
+    actorId: string,
+  ): PaymentHook | undefined {
+    if (!prepared) return undefined;
+    return (manager, saved) =>
+      this.inventory.applyPaymentGoods(
+        manager,
+        prepared.map((g) => ({
+          ...g,
+          batch: {
+            ...g.batch,
+            documentNumber: `Venta N.º ${saved.saleNumber}, recibo N.º ${saved.receiptNumber}`,
+          },
+        })),
+        saved.paymentId,
+        actorId,
+      );
   }
 
   private async deleteFileQuietly(key: string): Promise<void> {

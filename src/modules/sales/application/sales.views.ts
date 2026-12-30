@@ -4,6 +4,7 @@ import type {
   Species,
 } from '@modules/animals/domain/enums/animal.enums';
 import type { Currency } from '@modules/exchange-rates/domain/currency';
+import type { PaymentGood } from '../infrastructure/persistence/sale.repository';
 import type { AgeClassification } from '@modules/animals/domain/animal-age';
 import type { AdjustedWeight } from '@modules/animals/domain/growth';
 import type { PrimaryPhotoSummary } from '@modules/animals/application/services/animal-photo-url.service';
@@ -216,6 +217,8 @@ export interface PaymentRow {
   reference: string | null;
   notes: string | null;
   proof: ProofView | null;
+  /** Pago en especie: lo que entregó el cliente (entró al inventario). */
+  goods: PaymentGood[] | null;
   voidedAt: Date | null;
   voidReason: string | null;
   createdAt: Date;
@@ -331,11 +334,13 @@ export interface SaleDetailView extends SaleView {
   }[];
   payments: (Omit<
     PaymentRow,
-    'amount' | 'appliedAmount' | 'discount' | 'createdBy'
+    'amount' | 'appliedAmount' | 'discount' | 'createdBy' | 'goods'
   > & {
     amount?: number;
     appliedAmount?: number;
     discount?: number;
+    /** Sin permiso para ver montos, sin `value`. */
+    goods: (Omit<PaymentGood, 'value'> & { value?: number })[] | null;
     canVoid: boolean;
   })[];
   installments: InstallmentView[];

@@ -2925,7 +2925,7 @@ Un animal con una reserva activa no se puede reservar ni vender a otro cliente (
   "customer": { "id": "...", "name": "Cabaña El Porvenir" },
   "seller": { "id": "...", "name": "Juan" }, // null: sin vendedor
   "soldOn": "2026-12-21",
-  "dueOn": "2027-03-21",            // venta a crédito: vencimiento de la última cuota; null: al contado
+  "dueOn": "2027-03-21",            // a crédito: vencimiento de la última cuota; si no, la fecha prevista de pago (opcional); null: sin fecha
   "notes": null,
   "animals": 2,                     // los que siguen vendidos (sin los devueltos)
   "collectionStatus": "PARTIAL",    // PENDING | PARTIAL | PAID; null si está anulada
@@ -2964,7 +2964,7 @@ El total, lo pagado y el estado de cobro se calculan con los animales y los pago
 | `search` | Número de venta, cliente, evento, arete o nombre del animal. |
 | `status`, `channel`, `customerId`, `sellerId` | Valor exacto. |
 | `collectionStatus` | Estado de cobro (excluye las anuladas). |
-| `overdue` | `true`: con cuotas vencidas sin pagar (las ventas anteriores al plan de pagos: con `dueOn` vencido y saldo). |
+| `overdue` | `true`: con cuotas vencidas sin pagar, o (sin plan de pagos) con la fecha prevista de pago `dueOn` vencida y saldo. |
 | `from`, `to` | Fecha de la venta, incluidas. |
 
 ### `GET /sales/:id`
@@ -2988,6 +2988,7 @@ El total, lo pagado y el estado de cobro se calculan con los animales y los pago
     "appliedAmount": 500,                      // lo que descontó del saldo, en la moneda de la venta
     "discount": 0,                             // descuento hecho en este pago, en la moneda de la venta
     "method": "QR", "reference": "TX-1", "notes": null,
+    "goods": null,                             // pago en especie (IN_KIND): lo entregado, ver Pago en especie
     "proof": { "fileName": "qr.jpg", "mimeType": "image/jpeg", "sizeBytes": 81234 }, // null: sin comprobante
     "voidedAt": null, "voidReason": null, "createdAt": "...",
     "canVoid": true                            // el usuario lo puede anular ahora
@@ -3042,7 +3043,7 @@ Sin `animals:read-price` se omiten `price`, `commission`, `amount`, `appliedAmou
 | `paymentPlan` | objeto | Venta a crédito: ver [Plan de pagos](#plan-de-pagos). |
 | `returnTerms` | objeto | Plazo para devolver animales: `days` (1 a 365, desde `soldOn`) y `penaltyPercent` (0 a 100, multa sobre el precio de cada animal devuelto). Sin él, la venta no admite [devoluciones](#devoluciones). |
 
-`dueOn` ya no se envía: en una venta a crédito es el vencimiento de la última cuota.
+`dueOn` (`YYYY-MM-DD`, opcional): **fecha prevista de pago** de una venta sin plan de pagos que no queda pagada (el cliente paga después, todo o una parte). No antes de `soldOn` (`400`); no se envía en una venta a crédito (sus fechas son las de las cuotas) ni si el pago inicial la deja pagada (`400`). Si pasa sin que se pague, la venta sale como vencida (`overdue`, filtro `OVERDUE`). Se puede indicar o cambiar después con `PATCH`.
 
 **201 Created:** `{ "sale": { ...detalle }, "warnings": [] }`. `warnings` avisa, por ejemplo, de animales en [período de retiro](#período-de-retiro): la venta **ya se guardó**.
 
@@ -3068,7 +3069,9 @@ Una venta con `paymentPlan` es **a crédito**. Necesita un pago inicial (`paymen
 
 ### `PATCH /sales/:id`
 
-**Permiso:** `sales:create`. Solo `notes` y `returnTerms` (`null` lo quita). Los animales, precios, cliente, vendedor y plan de pagos se corrigen anulando la venta y registrando otra. Rige la regla de los 20 minutos (`403`).
+**Permiso:** `sales:create`. Solo `notes`, `returnTerms` y `dueOn` (`null` lo quita). Los animales, precios, cliente, vendedor y plan de pagos se corrigen anulando la venta y registrando otra. Rige la regla de los 20 minutos (`403`).
+
+- **Solo `dueOn`** (la fecha prevista de pago): pide `sales:collect` (no `sales:create`) y **no** rige la regla de los 20 minutos, porque al vender muchas veces no se sabe cuándo pagará. `400` en una venta a crédito o con una fecha anterior a la venta.
 
 ### `POST /sales/:id/cancel`
 
@@ -3084,12 +3087,34 @@ Una venta con `paymentPlan` es **a crédito**. Necesita un pago inicial (`paymen
 | `POST /sales/:id/payments/:paymentId/void` | `sales:collect` + `animals:read-price` | Anular un pago: `{ "reason": "..." }`. Conserva su número de recibo. |
 | `GET /sales/:id/payments/:paymentId/receipt.pdf` | `sales:read` + `animals:read-price` | Recibo en PDF (A5): cliente, monto en números y letras, concepto, forma de pago y saldo. El de un pago anulado sale con la marca ANULADO. |
 
-Campos del pago: `amount` **\*** (no mayor que el saldo, `400`), `currency` (por defecto, la de la venta; ver [Monedas](#monedas)), `method` **\*** (`CASH` \| `TRANSFER` \| `QR` \| `CHECK` \| `OTHER`), `paidOn` (por defecto hoy; no futura), `reference` (n.º de transferencia o cheque), `notes`, `proofId` y `discount`. Cada pago recibe un `receiptNumber` correlativo. Los dos `POST` devuelven el detalle actualizado de la venta.
+Campos del pago: `amount` **\*** (no mayor que el saldo, `400`), `currency` (por defecto, la de la venta; ver [Monedas](#monedas)), `method` **\*** (`CASH` \| `TRANSFER` \| `QR` \| `CHECK` \| `OTHER` \| `IN_KIND`), `paidOn` (por defecto hoy; no futura), `reference` (n.º de transferencia o cheque), `notes`, `proofId` y `discount`. Cada pago recibe un `receiptNumber` correlativo. Los dos `POST` devuelven el detalle actualizado de la venta.
 
 - `proofId`: [comprobante](#comprobantes-de-pago) ya subido. **Obligatorio en `QR` y `TRANSFER`** (`400`). Un comprobante va en un solo pago.
 - `discount`: descuento hecho al cobrar, en la moneda de la venta. Baja el saldo y sale en el recibo. `amount + discount` no puede pasar del saldo.
 - **Anular:** solo quien lo registró y en los 20 minutos siguientes, o con `sales:override` (`403`). Para cambiar el comprobante, anule el pago y regístrelo de nuevo.
 - El recibo muestra el descuento, la nota del tipo de cambio de crédito y el avance del plan de pagos (cuotas pagadas y la próxima o la vencida).
+
+#### Pago en especie
+
+`method: "IN_KIND"`: el cliente paga con productos o bienes (soya, sorgo, silo, balanceado, un terreno, un vehículo…). Cada uno **entra al inventario** como un ingreso, al valor acordado; si el artículo no existe, se crea al guardar el pago. Va en `POST /sales/:id/payments` y en el `payment` de `POST /sales`.
+
+```json
+{
+  "method": "IN_KIND", "amount": 34000, "paidOn": "2026-12-30",
+  "goods": [
+    { "itemId": "...", "purchaseQuantity": 2, "purchaseUnit": "TON", "value": 4000 },
+    { "item": { "category": "OTHER", "name": "Terreno Km 12", "unit": "HA" },
+      "purchaseQuantity": 3, "value": 30000, "condition": "GOOD", "notes": "Con papeles" }
+  ]
+}
+```
+
+- `goods` **\*** (1 a 30): cada bien lleva **o** `itemId` (artículo activo del inventario) **o** `item` (artículo nuevo, con los campos de `POST /inventory/items`), y además `value` **\*** (valor acordado, en la moneda del pago) y los del ingreso: `purchaseQuantity` **\***, `purchaseUnit`, `kgPerUnit`, `batchNumber`, `expiresOn` (obligatorio en medicamentos), `condition`, `responsible` y `notes`, con las reglas de las [compras](#inventario) (medidas de compra, vencimiento, estado). Un artículo no se repite; un `item` con el nombre de uno que ya existe en ese rubro responde `400` (elíjalo con `itemId`).
+- `amount` **tiene que ser la suma de los `value`** (`400`). No lleva `reference` ni `proofId` y no va en devoluciones. `goods` solo se admite en `IN_KIND`.
+- Cada ingreso queda con proveedor = el cliente, documento = "Venta N.º X, recibo N.º Y", fecha = `paidOn` y costo = su valor (en Bs, al tipo de cambio si el pago es en dólares), y trae `salePayment` (ver [Artículo](#artículo)). Ese ingreso **no se corrige ni se elimina** desde el inventario (`400`): se anula el pago. Los bienes durables recibidos así no piden foto.
+- **Anular** el pago quita esos ingresos del stock. `400` si de alguno ya hay consumos, ajustes, bajas o revisiones: anúlelos primero. Los artículos creados por el pago quedan (sin stock).
+- En el detalle, `goods` conserva lo entregado aunque el pago se anule: `[{ name, category, purchaseQuantity, purchaseUnit, kgPerUnit, quantity, unit, value }]` (`value`, solo con `animals:read-price`). El recibo lo lista en «Forma de pago».
+- Crear artículos así solo pide los permisos de cobrar: quien cobra no necesita permisos de inventario.
 
 ### Estado de cuenta
 
@@ -3210,15 +3235,17 @@ Existencias y costo de **alimentos, medicamentos veterinarios, insumos veterinar
 | Insumos veterinarios: equipos, instrumental, accesorios | `VET_SUPPLY` + `supplyType` `EQUIPMENT`, `INSTRUMENT`, `ACCESSORY` | No se admite | Ajustes y baja (no se consumen) |
 | Herramientas | `TOOL` | No se admite | Ajustes y baja (no se consumen) |
 | Equipos | `EQUIPMENT` | No se admite | Ajustes y baja (no se consumen) |
+| Otros bienes: terrenos, vehículos y demás | `OTHER` | No se admite | Ajustes y baja (no se consumen) |
 
 **Sanidad** son los dos rubros veterinarios:
 
 - **Medicamentos veterinarios** (`MEDICINE`): vacunas, desparasitantes, vitaminas, antibióticos... Cada uno se enlaza a su **producto del catálogo veterinario** (`veterinaryProduct`), que guarda el tipo de medicamento (`dosageForm`: inyectable, oral, pour-on...), la categoría (desparasitante interno, vitaminas...), principio activo, concentración, laboratorio, presentación, vía, dosis, retiro de carne y leche, especies, receta y refrigeración. Ver [Datos del medicamento](#datos-del-medicamento).
+- **Otros bienes** (`OTHER`): terrenos (en hectáreas, `HA`), vehículos y demás bienes que no son alimentos, sanidad, herramientas ni equipos, p. ej. los recibidos como [pago en especie](#pago-en-especie). Se tratan como herramientas y equipos (estado, responsable, uso, fotos), sin intervalo de revisión por defecto.
 - **Insumos veterinarios** (`VET_SUPPLY`): lo que no es medicamento. `supplyType` es **obligatorio** (y solo va en este rubro): `EQUIPMENT` (equipo veterinario: termómetro, pistola dosificadora, ecógrafo), `INSTRUMENT` (instrumental: mango de bisturí, pinzas, tijeras), `ACCESSORY` (accesorio: aplicador de aretes, bozal, botiquín) o `CONSUMABLE` (descartables: hojas de bisturí, jeringas, agujas, guantes, gasa). Con compras, no cambia entre consumible y no consumible.
 
 ### Herramientas y equipos
 
-Herramientas, equipos e insumos veterinarios **no consumibles** (equipo, instrumental, accesorio) llevan, además:
+Herramientas, equipos, otros bienes e insumos veterinarios **no consumibles** (equipo, instrumental, accesorio) llevan, además:
 
 - **En el artículo:** `purpose`, para qué se utiliza (hasta 300; `400` en lo que se consume). `description` es su marca y modelo.
 - **En cada ingreso (compra):** `receivedOn` (fecha de ingreso), `totalPrice` (costo; si no se compró, su valor estimado o 0), `batchNumber` (n.º de serie), `purchaseQuantity` (cantidad) y:
@@ -3378,7 +3405,7 @@ La cabaña mezcla insumos del stock (maíz, soya, núcleo vitamínico…) para h
   - el consumo real se cuenta cuando se consume lo elaborado.
 - Sin `inventory:read-costs` no se envían `inputCost`, `unitCost`, `cost`, `averageCost`, `estimatedCost` ni `estimatedUnitCost`.
 - Queda en la auditoría (`inventory_recipes`, `inventory_recipe_lines`, `inventory_productions`).
-**Unidades** (`unit`): `KG`, `G`, `L`, `ML`, `M` (metros), `UNIT` (unidades), `DOSE` (dosis), `TABLET` (comprimidos), `BAG` (bolsas), `BALE` (fardos). En `UNIT`, `DOSE`, `TABLET`, `BAG` y `BALE` la cantidad debe ser **entera**; en las demás, hasta 3 decimales.
+**Unidades** (`unit`): `KG`, `G`, `L`, `ML`, `M` (metros), `UNIT` (unidades), `DOSE` (dosis), `TABLET` (comprimidos), `BAG` (bolsas), `BALE` (fardos), `HA` (hectáreas). En `UNIT`, `DOSE`, `TABLET`, `BAG` y `BALE` la cantidad debe ser **entera**; en las demás, hasta 3 decimales.
 
 **Los alimentos se llevan siempre en kg** (`400` si se crea o cambia un alimento a otra unidad). Un alimento que ya tenía compras en otra unidad antes de este cambio la conserva.
 
@@ -3526,6 +3553,8 @@ Basta `inventory:manage`: el formulario del inventario escribe el catálogo sin 
   "condition": null,      // herramientas y equipos: NEW | GOOD | FAIR | NEEDS_REPAIR | IN_REPAIR | OUT_OF_SERVICE
   "responsible": null,    // herramientas y equipos: quién la tiene a cargo
   "movements": 1,         // si es > 0 la compra no se elimina
+  "reviews": 0,           // revisiones registradas
+  "salePayment": null,    // recibido como pago en especie: { paymentId, saleId, saleNumber, receiptNumber, customer }; no se corrige ni elimina
   "status": "OK",         // OK | EXPIRING (vence en 30 días) | EXPIRED (vencido con saldo) | EMPTY (sin saldo)
   "createdAt": "...", "createdBy": { "id": "uuid", "name": "Ana Pérez" }
 }
@@ -3585,6 +3614,7 @@ Las compras, los movimientos y los cambios de compras y artículos devuelven el 
   "location": { "id": "uuid", "name": "Corral 1" },          // o null
   "group": null,
   "supplier": null, "documentNumber": null,                  // solo compras
+  "salePayment": null,                                       // compra recibida como pago en especie (como en el ingreso)
   "purchaseQuantity": null, "purchaseUnit": null, "kgPerUnit": null, // solo compras: lo que se escribió
   "currency": null, "unitPrice": null, "exchangeRate": null, // solo compras, con inventory:read-costs
   "totalPrice": null, "hasProof": false,                     // solo compras, con inventory:read-costs
@@ -4263,7 +4293,7 @@ AnimalResumen más estos campos:
 | `CONFIRMED` / `CANCELLED` | `status` (venta) | Vigente / Anulada |
 | `PENDING` / `PARTIAL` / `PAID` | `collectionStatus` | Sin pagos / Pago parcial / Pagada |
 | `BOB` / `USD` | `currency` (oferta, venta, pago) | Bolivianos (Bs) / Dólares (USD) |
-| `CASH` / `TRANSFER` / `QR` / `CHECK` / `OTHER` | `method` (pago) | Efectivo / Transferencia bancaria / Pago por QR / Cheque / Otro |
+| `CASH` / `TRANSFER` / `QR` / `CHECK` / `OTHER` / `IN_KIND` | `method` (pago) | Efectivo / Transferencia bancaria / Pago por QR / Cheque / Otro / En especie |
 | `ACTIVE` / `FULFILLED` / `CANCELLED` / `EXPIRED` | `status` (reserva) | Activa / Terminó en venta / Cancelada / Vencida |
 | `WITHDRAWN` / `SOLD` / `EXITED` | `closeReason` (oferta) | Retirada / Vendido / El animal salió por otro motivo |
 | `BORN_ON_FARM` | `entryOrigin` | Nacido en la cabaña |

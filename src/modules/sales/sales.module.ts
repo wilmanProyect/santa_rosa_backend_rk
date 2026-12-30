@@ -3,6 +3,7 @@ import { ImagesModule } from '@shared/infrastructure/images/images.module';
 import { StorageModule } from '@shared/infrastructure/storage/storage.module';
 import { AnimalsModule } from '@modules/animals/animals.module';
 import { ExchangeRatesModule } from '@modules/exchange-rates/exchange-rates.module';
+import { InventoryModule } from '@modules/inventory/inventory.module';
 import { CustomersService } from './application/customers.service';
 import { OffersService } from './application/offers.service';
 import { SalesService } from './application/sales.service';
@@ -29,7 +30,13 @@ import { SaleController } from './infrastructure/controllers/sale.controller';
  * su oferta y su reserva (ver animal-sale.sync.ts).
  */
 @Module({
-  imports: [AnimalsModule, ExchangeRatesModule, StorageModule, ImagesModule],
+  imports: [
+    AnimalsModule,
+    ExchangeRatesModule,
+    StorageModule,
+    ImagesModule,
+    InventoryModule,
+  ],
   controllers: [
     CustomerController,
     SellerController,

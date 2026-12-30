@@ -213,10 +213,29 @@ export interface BatchRow extends BatchStock {
   lastReviewOn: string | null;
   /** Lote que entró por una elaboración: se anula desde ella, no se corrige como compra. */
   productionId: string | null;
+  /** Lote recibido como pago en especie de una venta: se anula anulando el pago. */
+  salePayment: SalePaymentRef | null;
   movements: number;
+  /** Revisiones registradas del ingreso. */
+  reviews: number;
   createdAt: Date;
   createdBy: { id: string; name: string } | null;
 }
+
+/** Venta y recibo del pago en especie con que entró un lote. */
+export interface SalePaymentRef {
+  paymentId: string;
+  saleId: string;
+  saleNumber: number;
+  receiptNumber: number;
+  customer: string;
+}
+
+const SALE_PAYMENT_REF = (column: string) => `(
+  SELECT json_build_object('paymentId', sp.id, 'saleId', s.id, 'saleNumber', s.number,
+                           'receiptNumber', sp.receipt_number, 'customer', c.name)
+    FROM sale_payments sp JOIN sales s ON s.id = sp.sale_id JOIN customers c ON c.id = s.customer_id
+   WHERE sp.id = ${column})`;
 
 const BATCH_SELECT = `
   SELECT b.id, b.item_id AS "itemId", b.received_on::text AS "receivedOn",
@@ -234,7 +253,9 @@ const BATCH_SELECT = `
          b.condition, b.responsible,
          (SELECT MAX(rv.reviewed_on)::text FROM inventory_reviews rv WHERE rv.batch_id = b.id) AS "lastReviewOn",
          (SELECT pr.id FROM inventory_productions pr WHERE pr.output_batch_id = b.id) AS "productionId",
+         ${SALE_PAYMENT_REF('b.sale_payment_id')} AS "salePayment",
          (SELECT COUNT(*) FROM inventory_movements m WHERE m.batch_id = b.id)::int AS movements,
+         (SELECT COUNT(*) FROM inventory_reviews rv WHERE rv.batch_id = b.id)::int AS reviews,
          b.created_at AS "createdAt", ${ACTOR('u')} AS "createdBy"
     FROM (${BATCH_STOCK}) b
     LEFT JOIN inventory_purchase_proofs pp ON pp.id = b.proof_id
@@ -366,6 +387,8 @@ export interface MovementRow {
   totalPrice: number | null;
   totalCost: number | null;
   hasProof: boolean;
+  /** Compra que fue un pago en especie de una venta. */
+  salePayment: SalePaymentRef | null;
   createdAt: Date;
   createdBy: { id: string; name: string } | null;
 }
@@ -696,23 +719,50 @@ export class InventoryRepository {
     );
   }
 
+  /** Registra una compra; con `salePaymentId`, un bien recibido como pago de una venta. */
   async createBatch(
     itemId: string,
     data: BatchData,
     actorId: string,
+    runner: Runner = this.db,
+    salePaymentId: string | null = null,
   ): Promise<string> {
     const id = new UUID().getValue();
-    await this.db.query(
+    await runner.query(
       `INSERT INTO inventory_batches (id, item_id, received_on, batch_number, expires_on, quantity,
                                       currency, exchange_rate, unit_price, unit_cost, supplier,
                                       document_number, notes, purchase_quantity, purchase_unit,
                                       kg_per_unit, total_price, total_cost, proof_id,
-                                      condition, responsible, created_by, updated_by)
+                                      condition, responsible, created_by, updated_by, sale_payment_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-               $18, $19, $20, $21, $22, $22)`,
-      [id, itemId, ...this.batchValues(data), actorId],
+               $18, $19, $20, $21, $22, $22, $23)`,
+      [id, itemId, ...this.batchValues(data), actorId, salePaymentId],
     );
     return id;
+  }
+
+  /** Lotes que entraron con un pago en especie. */
+  async batchesOfPayment(
+    tx: Runner,
+    paymentId: string,
+  ): Promise<{ id: string; itemId: string }[]> {
+    return tx.query(
+      `SELECT id, item_id AS "itemId" FROM inventory_batches WHERE sale_payment_id = $1 ORDER BY created_at`,
+      [paymentId],
+    );
+  }
+
+  /** Id del artículo con ese nombre en el rubro, si existe. */
+  async itemIdByName(
+    category: InventoryCategory,
+    name: string,
+    q: Runner = this.db,
+  ): Promise<string | null> {
+    const rows = await q.query<{ id: string }[]>(
+      `SELECT id FROM inventory_items WHERE category = $1 AND lower(name) = lower($2) AND deleted_at IS NULL`,
+      [category, name],
+    );
+    return rows[0]?.id ?? null;
   }
 
   async updateBatch(
@@ -1005,14 +1055,14 @@ export class InventoryRepository {
                pr.id AS production_id, NULL::uuid AS health_record_id, b.supplier, b.document_number,
                b.currency, b.unit_price, b.exchange_rate, b.purchase_quantity, b.purchase_unit,
                b.kg_per_unit, b.total_price, b.total_cost, b.proof_id IS NOT NULL AS has_proof,
-               b.created_at, b.created_by
+               b.sale_payment_id, b.created_at, b.created_by
           FROM inventory_batches b
           LEFT JOIN inventory_productions pr ON pr.output_batch_id = b.id
         UNION ALL
         SELECT m.id, m.operation_id, m.type, m.date, m.item_id, m.batch_id, m.quantity, m.reason,
                m.notes, m.location_id, m.group_id, m.pen_consumption_id, m.production_id,
                m.health_record_id, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-               NULL, NULL, NULL, false, m.created_at, m.created_by
+               NULL, NULL, NULL, false, NULL::uuid, m.created_at, m.created_by
           FROM inventory_movements m
       ) x
       JOIN inventory_items i ON i.id = x.item_id
@@ -1040,6 +1090,7 @@ export class InventoryRepository {
               x.purchase_quantity::float8 AS "purchaseQuantity", x.purchase_unit AS "purchaseUnit",
               x.kg_per_unit::float8 AS "kgPerUnit", x.total_price::float8 AS "totalPrice",
               x.total_cost::float8 AS "totalCost", x.has_proof AS "hasProof",
+              ${SALE_PAYMENT_REF('x.sale_payment_id')} AS "salePayment",
               x.created_at AS "createdAt", ${ACTOR('u')} AS "createdBy"
        ${from}
        ORDER BY x.date DESC, x.created_at DESC

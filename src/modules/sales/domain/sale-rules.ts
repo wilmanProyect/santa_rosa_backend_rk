@@ -242,6 +242,7 @@ export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
   [PaymentMethod.QR]: 'Pago por QR',
   [PaymentMethod.CHECK]: 'Cheque',
   [PaymentMethod.OTHER]: 'Otro',
+  [PaymentMethod.IN_KIND]: 'En especie',
 };
 
 export const SALE_CHANNEL_LABEL: Record<SaleChannel, string> = {

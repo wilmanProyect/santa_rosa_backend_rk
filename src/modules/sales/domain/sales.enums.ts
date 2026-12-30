@@ -30,6 +30,11 @@ export enum PaymentMethod {
   QR = 'QR',
   CHECK = 'CHECK',
   OTHER = 'OTHER',
+  /**
+   * En especie: productos (soya, sorgo, silo, balanceado...), terrenos u otros
+   * bienes. Cada bien entra al inventario; el monto es la suma de sus valores.
+   */
+  IN_KIND = 'IN_KIND',
 }
 
 /** Estado de cobro. Se calcula con los pagos; no se guarda. */

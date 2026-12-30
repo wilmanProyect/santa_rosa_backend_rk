@@ -20,7 +20,7 @@ Las reglas generales (cliente HTTP, permisos, etiquetas, formato de nulos, monto
 | --- | --- | --- | --- |
 | 1 | Indicadores, edad, crecimiento y causa de muerte | Hecho | Casi completo: falta el **pico de crecimiento** |
 | 2 | Lotes y ubicaciones (corrales) | Hecho | **Listo para hacer** |
-| 3 | Comercialización de reproductores | Hecho | Hecho; **3.2** (vendedores con usuario, crédito, comprobantes y devoluciones) implementada, falta probarla en el navegador |
+| 3 | Comercialización de reproductores | Hecho | Hecho; **3.2** (vendedores con usuario, crédito, comprobantes y devoluciones) implementada, falta probarla en el navegador; **3.3** (pago en especie y fecha prevista de pago) hecha |
 | 4 | Inventario (alimentos, medicamentos veterinarios, insumos veterinarios, herramientas y equipos) con costo | Hecho (núcleo); compras por monto total, en quintales/toneladas/bolsas/fardos (alimentos en kg) y con comprobante; sanidad separada en medicamentos (con tipo, categoría y datos del catálogo) e insumos veterinarios (con tipo); herramientas y equipos con uso, estado, responsable y n.º de serie por ingreso; fotos (obligatorias en herramientas y equipos) y revisión periódica del estado con aviso; consumo de varios productos por corral con costo por animal; elaboración de balanceado y otras mezclas con fórmulas, merma y costo por unidad | Hecho, incluido lo de compras, sanidad y herramientas y equipos; el protocolo de crías ya descuenta del inventario; falta el descuento en el registro sanitario manual |
 | 5 | Mejora genética y plan sanitario | Pendiente | Esperando backend |
 
@@ -271,6 +271,13 @@ Botón **"Estado de cuenta"** en la ficha de la venta (`GET /sales/:id/statement
 - En "A crédito", las frecuencias **Trimestral** (`QUARTERLY`) y **Semestral** (`SEMIANNUAL`).
 
 ---
+
+### 3.3 Pago en especie y fecha prevista de pago — Hecho
+
+- **Pago en especie** (`IN_KIND`): el cliente paga con productos o bienes (soya, sorgo, silo, balanceado, terrenos…). Cada uno entra al inventario al valor acordado; si el artículo no existe, se crea al registrar el pago. Anular el pago los quita del stock. Ver [FRONTEND.md › 23.8](FRONTEND.md#238-vendedores-con-usuario-crédito-comprobantes-y-devoluciones) y [API.md › Pago en especie](API.md#pago-en-especie).
+- **Rubro nuevo «Otros bienes»** (`OTHER`) y unidad hectáreas (`HA`), en el menú Inventario.
+- **Fecha prevista de pago** (`dueOn`), opcional, en las ventas sin plan de pagos que se pagan después o en parte. Vuelve a enviarse `dueOn` al crear (solo en ese caso) y con `PATCH` (quien cobra, sin el plazo de 20 minutos). Si pasa sin pagar, la venta sale vencida.
+- **Pendiente, si la cabaña lo pide:** foto obligatoria de los bienes durables recibidos como pago (hoy no se pide) y aviso cuando vence la fecha prevista.
 
 ## Fase 4: Inventario — Núcleo hecho
 

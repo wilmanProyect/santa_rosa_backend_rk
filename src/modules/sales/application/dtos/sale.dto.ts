@@ -22,6 +22,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { BooleanQuery } from '@shared/application/transformers/boolean-query.transformer';
@@ -37,6 +38,10 @@ import {
 } from '../../domain/sales.enums';
 import { MAX_AMOUNT } from '../../domain/sale-rules';
 import { MAX_INSTALLMENTS } from '../../domain/credit-rules';
+import {
+  MAX_PAYMENT_GOODS,
+  PaymentGoodDto,
+} from '@modules/inventory/application/inventory.dto';
 import { CommissionDto } from './commission.dto';
 
 export class SaleLineDto {
@@ -130,6 +135,19 @@ export class CreatePaymentDto extends CreateRefundDto {
   @Max(MAX_AMOUNT)
   @IsOptional()
   discount?: number;
+
+  @ApiPropertyOptional({
+    type: [PaymentGoodDto],
+    description:
+      'Solo y obligatorio en pago en especie (IN_KIND): productos, terrenos u otros bienes que entrega el cliente. Cada uno entra al inventario (si el artículo no existe se crea) y `amount` debe ser la suma de sus valores.',
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_PAYMENT_GOODS)
+  @ValidateNested({ each: true })
+  @Type(() => PaymentGoodDto)
+  @IsOptional()
+  goods?: PaymentGoodDto[];
 }
 
 export class InstallmentDto {
@@ -303,6 +321,17 @@ export class CreateSaleDto {
   payment?: CreatePaymentDto;
 
   @ApiPropertyOptional({
+    example: '2027-01-31',
+    nullable: true,
+    description:
+      'Fecha prevista de pago del saldo (opcional; no en crédito, que tiene sus cuotas). Si pasa sin pagarse, la venta figura vencida.',
+  })
+  @ValidateIf((_, v) => v !== null)
+  @IsDateString({ strict: true })
+  @IsOptional()
+  dueOn?: string | null;
+
+  @ApiPropertyOptional({
     type: CommissionDto,
     description:
       'Comisión para todos los animales que no traen la suya. Exige sales:commissions.',
@@ -337,6 +366,17 @@ export class UpdateSaleDto {
   @MaxLength(1000)
   @IsOptional()
   notes?: string | null;
+
+  @ApiPropertyOptional({
+    example: '2027-01-31',
+    nullable: true,
+    description:
+      'Fecha prevista de pago del saldo; null la quita. No en ventas a crédito.',
+  })
+  @ValidateIf((_, v) => v !== null)
+  @IsDateString({ strict: true })
+  @IsOptional()
+  dueOn?: string | null;
 
   @ApiPropertyOptional({
     type: ReturnTermsDto,

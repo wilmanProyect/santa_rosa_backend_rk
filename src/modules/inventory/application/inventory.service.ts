@@ -25,11 +25,13 @@ import { VETERINARY_PRODUCT_REPOSITORY } from '@modules/veterinary/domain/reposi
 import type { IVeterinaryProductRepository } from '@modules/veterinary/domain/repositories/veterinary-product.repository.interface';
 import { VeterinaryProduct } from '@modules/veterinary/domain/models/veterinary-product.model';
 import { InventoryPhotosService } from './inventory-photos.service';
+import { MAX_PAYMENT_GOODS } from './inventory.dto';
 import {
   AssetCondition,
   EXPIRING_DAYS,
   INCOMING,
   InventoryCategory,
+  InventoryUnit,
   MovementType,
   PRODUCED,
   PURCHASE,
@@ -72,6 +74,7 @@ import {
   MovementData,
   MovementRow,
   ProofView,
+  Runner,
 } from '../infrastructure/inventory.repository';
 import type {
   CreateBatchDto,
@@ -83,6 +86,7 @@ import type {
   InventoryMedicineDto,
   ListInventoryItemsQueryDto,
   ListMovementsQueryDto,
+  PaymentGoodDto,
   UpdateBatchDto,
   UpdateInventoryItemDto,
 } from './inventory.dto';
@@ -122,6 +126,34 @@ function assertNotProduced(batch: BatchRow): void {
       'Este lote salió de una elaboración: para corregirlo, anule la elaboración y regístrela de nuevo',
     );
   }
+  if (batch.salePayment) {
+    throw new DomainError(
+      `Este lote se recibió como pago de la venta N.º ${batch.salePayment.saleNumber}: para corregirlo, anule el pago (recibo N.º ${batch.salePayment.receiptNumber}) y regístrelo de nuevo`,
+    );
+  }
+}
+
+/** Lo que un bien de un pago en especie necesita del artículo. */
+type GoodItem = Pick<ItemRow, 'category' | 'unit' | 'supplyType'>;
+
+/** Bien de un pago en especie listo para guardar (artículo nuevo o existente). */
+export interface PreparedGood {
+  itemId: string | null;
+  newItem: { data: ItemData; product: VeterinaryProduct | null } | null;
+  name: string;
+  category: InventoryCategory;
+  unit: InventoryUnit;
+  batch: BatchData;
+}
+
+/** Datos del pago en especie que van a cada lote. */
+export interface PaymentGoodsContext {
+  paidOn: string;
+  currency: Currency;
+  /** El cliente que paga: queda como proveedor. */
+  supplier: string;
+  /** Venta y recibo, como n.º de documento. */
+  documentNumber: string | null;
 }
 
 export function hideCosts<T>(data: T): T {
@@ -370,7 +402,7 @@ export class InventoryService {
   }
 
   private async itemData(
-    actor: AuthenticatedUser,
+    actor: Pick<AuthenticatedUser, 'id'>,
     dto: UpdateInventoryItemDto,
     current: ItemRow | null,
   ): Promise<{ data: ItemData; product: VeterinaryProduct | null }> {
@@ -418,7 +450,9 @@ export class InventoryService {
         ? dto.reviewIntervalMonths
         : wasDurable
           ? current.reviewIntervalMonths
-          : REVIEW_INTERVAL_DEFAULT
+          : category === InventoryCategory.OTHER
+            ? null // un terreno no se revisa cada tantos meses
+            : REVIEW_INTERVAL_DEFAULT
       : (dto.reviewIntervalMonths ?? null);
     assertReviewInterval(category, supplyType, reviewIntervalMonths);
     const data: ItemData = {
@@ -448,7 +482,7 @@ export class InventoryService {
    * guardar (null si no cambia nada).
    */
   private async medicineProduct(
-    actor: AuthenticatedUser,
+    actor: Pick<AuthenticatedUser, 'id'>,
     dto: UpdateInventoryItemDto,
     current: ItemRow | null,
     category: InventoryCategory,
@@ -632,13 +666,172 @@ export class InventoryService {
     return this.getItem(actor, batch.itemId);
   }
 
+  // ── Pagos en especie ────────────────────────────────────────────────────
+
+  /**
+   * Valida los bienes de un pago en especie y los arma sin guardar: artículos
+   * existentes y activos, o nuevos (con los mismos datos que al crearlos a
+   * mano). Cada bien es una compra al valor acordado, con fecha del pago.
+   */
+  async preparePaymentGoods(
+    actor: Pick<AuthenticatedUser, 'id'>,
+    goods: PaymentGoodDto[],
+    context: PaymentGoodsContext,
+  ): Promise<PreparedGood[]> {
+    if (goods.length === 0) {
+      throw new DomainError(
+        'Indique los productos o bienes que entrega el cliente',
+      );
+    }
+    if (goods.length > MAX_PAYMENT_GOODS) {
+      throw new DomainError(
+        `Un pago en especie admite hasta ${MAX_PAYMENT_GOODS} productos o bienes`,
+      );
+    }
+    const prepared: PreparedGood[] = [];
+    const newNames = new Set<string>();
+    const existingIds = new Set<string>();
+    for (const [i, good] of goods.entries()) {
+      const where = goods.length > 1 ? ` (bien ${i + 1})` : '';
+      if (!!good.itemId === !!good.item) {
+        throw new DomainError(
+          `Elija un artículo del inventario o cree uno nuevo${where}`,
+        );
+      }
+      let item: GoodItem;
+      let name: string;
+      let itemId: string | null = null;
+      let newItem: PreparedGood['newItem'] = null;
+      if (good.itemId) {
+        const current = await this.requireItem(good.itemId);
+        if (!current.isActive) {
+          throw new DomainError(
+            `"${current.name}" está desactivado en el inventario: actívelo para recibirlo como pago`,
+          );
+        }
+        if (existingIds.has(current.id)) {
+          throw new DomainError(
+            `"${current.name}" está dos veces en el pago: súmelo en una sola línea`,
+          );
+        }
+        existingIds.add(current.id);
+        item = current;
+        name = current.name;
+        itemId = current.id;
+      } else {
+        const { data, product } = await this.itemData(actor, good.item!, null);
+        const key = `${data.category}:${data.name.toLowerCase()}`;
+        if (
+          newNames.has(key) ||
+          (await this.repository.itemIdByName(data.category, data.name))
+        ) {
+          throw new DomainError(
+            `"${data.name}" ya está en ${CATEGORY_LABEL[data.category]}: elíjalo del inventario en lugar de crear otro`,
+          );
+        }
+        newNames.add(key);
+        item = data;
+        name = data.name;
+        newItem = { data, product };
+      }
+      const batch = await this.batchData(
+        item,
+        {
+          receivedOn: context.paidOn,
+          purchaseQuantity: good.purchaseQuantity,
+          purchaseUnit: good.purchaseUnit,
+          kgPerUnit: good.kgPerUnit,
+          totalPrice: good.value,
+          currency: context.currency,
+          batchNumber: good.batchNumber,
+          expiresOn: good.expiresOn,
+          condition: good.condition,
+          responsible: good.responsible,
+          notes: good.notes,
+          supplier: context.supplier,
+          documentNumber: context.documentNumber,
+        },
+        null,
+      ).catch((error: unknown) => {
+        if (error instanceof DomainError && where) {
+          throw new DomainError(`${name}: ${error.message}`);
+        }
+        throw error;
+      });
+      prepared.push({
+        itemId,
+        newItem,
+        name,
+        category: item.category,
+        unit: item.unit,
+        batch,
+      });
+    }
+    return prepared;
+  }
+
+  /**
+   * Guarda los bienes de un pago en especie dentro de la transacción del pago:
+   * crea los artículos nuevos y da de alta un lote por bien, ligado al pago.
+   */
+  async applyPaymentGoods(
+    tx: Runner,
+    goods: PreparedGood[],
+    paymentId: string,
+    actorId: string,
+  ): Promise<void> {
+    for (const good of goods) {
+      let itemId = good.itemId;
+      if (good.newItem) {
+        if (good.newItem.product) {
+          await this.repository.saveProduct(tx, good.newItem.product, actorId);
+        }
+        itemId = await this.repository.createItem(
+          good.newItem.data,
+          actorId,
+          tx,
+        );
+      }
+      await this.repository.createBatch(
+        itemId!,
+        good.batch,
+        actorId,
+        tx,
+        paymentId,
+      );
+    }
+  }
+
+  /**
+   * Al anular un pago en especie, sus bienes salen del inventario. Si de alguno
+   * ya se usó, se ajustó o se revisó, primero hay que anular eso. Los artículos
+   * creados con el pago quedan (sin stock).
+   */
+  async removePaymentGoods(tx: Runner, paymentId: string): Promise<void> {
+    const batches = await this.repository.batchesOfPayment(tx, paymentId);
+    for (const { id, itemId } of batches) {
+      await this.repository.lockItem(tx, itemId);
+      const batch = (await this.repository.findBatch(id, tx))!;
+      if (batch.movements > 0 || batch.reviews > 0) {
+        const [{ name }] = await tx.query<{ name: string }[]>(
+          `SELECT name FROM inventory_items WHERE id = $1`,
+          [itemId],
+        );
+        throw new DomainError(
+          `De "${name}", recibido en este pago, ya hay ${batch.movements > 0 ? 'consumos, ajustes o bajas' : 'revisiones'} en el inventario: anúlelos antes de anular el pago`,
+        );
+      }
+      await this.repository.removeBatch(tx, id);
+    }
+  }
+
   /**
    * Datos de una compra. Se escribe la cantidad en la medida de compra y el
    * monto total; se guarda lo que entra al stock (en la unidad del artículo:
    * los alimentos, en kg) y el costo por unidad que resulta del total.
    */
   private async batchData(
-    current: ItemRow,
+    current: GoodItem,
     dto: UpdateBatchDto,
     existing: BatchRow | null,
   ): Promise<BatchData> {

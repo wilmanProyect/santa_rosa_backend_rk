@@ -17,6 +17,11 @@ export enum InventoryCategory {
   TOOL = 'TOOL',
   /** Equipos: balanzas, bebederos, motobombas, maquinaria. */
   EQUIPMENT = 'EQUIPMENT',
+  /**
+   * Otros bienes: terrenos, vehículos y demás bienes que no son de los otros
+   * rubros (por ejemplo, recibidos como pago de una venta). No se consumen.
+   */
+  OTHER = 'OTHER',
 }
 
 /** Tipo de insumo veterinario. */
@@ -63,6 +68,8 @@ export enum InventoryUnit {
   BAG = 'BAG',
   /** Fardos (heno). */
   BALE = 'BALE',
+  /** Hectáreas (terrenos). */
+  HA = 'HA',
 }
 
 /**

@@ -493,3 +493,47 @@ export class InventoryCostsQueryDto {
   @IsOptional()
   category?: InventoryCategory;
 }
+
+/** Bienes por pago en especie: tope por pago. */
+export const MAX_PAYMENT_GOODS = 30;
+
+/**
+ * Un bien recibido como pago de una venta: un artículo del inventario
+ * (`itemId`) o uno nuevo (`item`), que se crea al registrar el pago. Entra al
+ * inventario como una compra al valor acordado, con el cliente como proveedor.
+ */
+export class PaymentGoodDto extends OmitType(CreateBatchDto, [
+  'receivedOn',
+  'totalPrice',
+  'currency',
+  'supplier',
+  'documentNumber',
+  'proofId',
+] as const) {
+  @ApiPropertyOptional({
+    description: 'Artículo del inventario. Sin él, `item` crea uno nuevo',
+  })
+  @IsUUID()
+  @IsOptional()
+  itemId?: string;
+
+  @ApiPropertyOptional({
+    type: CreateInventoryItemDto,
+    description:
+      'Artículo nuevo (rubro, nombre, unidad...). Solo si no se indica `itemId`',
+  })
+  @ValidateNested()
+  @Type(() => CreateInventoryItemDto)
+  @IsOptional()
+  item?: CreateInventoryItemDto;
+
+  @ApiProperty({
+    example: 3000,
+    description:
+      'Valor acordado del bien, en la moneda del pago. Es su costo en el inventario',
+  })
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsPositive()
+  @Max(MAX_TOTAL_PRICE)
+  value: number;
+}
